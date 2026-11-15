@@ -341,16 +341,19 @@
         const pt = (idx) => ({
           x: lm[idx].x * w,
           y: lm[idx].y * h,
+          z: (lm[idx].z ?? 0) * w,
           vis: lm[idx].visibility ?? 1
         });
 
         const mid = (a, b) => ({
           x: (a.x + b.x) / 2,
           y: (a.y + b.y) / 2,
+          z: (a.z + b.z) / 2,
           vis: Math.min(a.vis, b.vis)
         });
 
         // Core anatomical landmarks (Facial dots excluded from rendering)
+        const nose = pt(0);
         const lEar = pt(7), rEar = pt(8);
         const lShoulder = pt(11), rShoulder = pt(12);
         const lElbow = pt(13), rElbow = pt(14);
@@ -369,43 +372,131 @@
 
         // Derived anatomical skeletal landmarks (Skull base, Cervical C7, Thoracic/Lumbar Spine, Sacrum/Pelvis)
         const headCenter = mid(lEar, rEar);
-        const cervicalBase = mid(lShoulder, rShoulder); // C7 / Clavicle notch
-        const pelvisCenter = mid(lHip, rHip);           // Sacrum / CoM
+        const shoulderMid = mid(lShoulder, rShoulder);
+        const pelvisCenter = mid(lHip, rHip); // Sacrum / CoM
 
-        // Estimate spinal curvature using torso vector + head/neck flexion
-        const torsoDx = cervicalBase.x - pelvisCenter.x;
-        const torsoDy = cervicalBase.y - pelvisCenter.y;
-        const headShiftX = (headCenter.x - cervicalBase.x) * 0.35;
-        const headShiftY = (headCenter.y - cervicalBase.y) * 0.15;
+        // 1. Determine anatomical "Back" (Posterior) direction in 2D screen space
+        // Using nose-to-ear vector + shoulder/hip Z-depth difference to tell which way the user is facing
+        const shoulderWidth2D = Math.hypot(rShoulder.x - lShoulder.x, rShoulder.y - lShoulder.y);
+        const hipWidth2D = Math.hypot(rHip.x - lHip.x, rHip.y - lHip.y);
+        const avgBodyWidth = Math.max((shoulderWidth2D + hipWidth2D) / 2, 1);
 
-        const thoracicMid = {
-          x: pelvisCenter.x + torsoDx * 0.62 + headShiftX * 0.6,
-          y: pelvisCenter.y + torsoDy * 0.62 + headShiftY * 0.5,
+        // Facing vector (from back of head/ears toward nose)
+        const faceDirX = nose.vis > 0.3 ? (nose.x - headCenter.x) : 0;
+        const faceDirY = nose.vis > 0.3 ? (nose.y - headCenter.y) : 0;
+        const faceMag = Math.hypot(faceDirX, faceDirY) || 1;
+
+        // Lateral turn factor (-1 to +1): 0 = facing straight at camera, +/-1 = pure side profile
+        const zTurn = (lShoulder.z - rShoulder.z) / Math.max(avgBodyWidth * 1.4, 30);
+        const profileFactor = Math.min(1, Math.max(
+          Math.abs(faceDirX) / Math.max(avgBodyWidth * 0.45, 18),
+          Math.abs(zTurn)
+        ));
+
+        // Posterior (back) unit direction: opposite of where the nose/chest is facing
+        let backDirX = faceMag > 2 ? (-faceDirX / faceMag) : (zTurn >= 0 ? -1 : 1);
+        let backDirY = faceMag > 2 ? (-faceDirY / faceMag) : 0;
+
+        // Anatomical posterior offset: the spine sits near the back surface of the torso, not the dead center
+        const torsoLen2D = Math.max(Math.hypot(shoulderMid.x - pelvisCenter.x, shoulderMid.y - pelvisCenter.y), 1);
+        const posteriorShift = torsoLen2D * 0.14 * (0.35 + 0.65 * profileFactor);
+
+        // C7 (base of neck) sits slightly posterior and superior to the shoulder-joint midpoint
+        const cervicalBase = {
+          x: shoulderMid.x + backDirX * (posteriorShift * 0.85),
+          y: shoulderMid.y + backDirY * (posteriorShift * 0.4) - torsoLen2D * 0.04,
+          vis: shoulderMid.vis
+        };
+
+        // 2. Measure forward bend / slouch using 3D Z-lean, torso foreshortening, and neck flexion
+        // When bending forward toward/away from camera, shoulder Z shifts relative to hip Z and 2D torso compresses
+        const forwardZLean = (pelvisCenter.z - shoulderMid.z) / torsoLen2D; // Positive = leaning forward
+        const expectedTorsoLen = Math.max(avgBodyWidth * 1.45, torsoLen2D);
+        const foreshortening = Math.max(0, 1 - (torsoLen2D / expectedTorsoLen)); // Increases when bending forward
+
+        // Neck/head forward drop relative to C7
+        const headForwardX = (headCenter.x - cervicalBase.x);
+        const headForwardY = (headCenter.y - cervicalBase.y);
+        const neckSlouchAngle = Math.max(0, (headForwardY + Math.abs(headForwardX) * 0.6) / Math.max(torsoLen2D * 0.45, 15));
+
+        // Combined kyphotic slouch/bend magnitude (drives posterior arch of thoracic & lumbar spine)
+        const bendMagnitude = Math.min(1.6,
+          Math.abs(forwardZLean) * 0.85 +
+          foreshortening * 1.15 +
+          neckSlouchAngle * 0.45
+        );
+
+        // Spine axis perpendicular vector pointing toward the back
+        const spineVecX = cervicalBase.x - pelvisCenter.x;
+        const spineVecY = cervicalBase.y - pelvisCenter.y;
+        const spineLen = Math.max(Math.hypot(spineVecX, spineVecY), 1);
+        let perpBackX = -spineVecY / spineLen;
+        let perpBackY = spineVecX / spineLen;
+        // Align perpendicular vector with the anatomical back direction
+        if (perpBackX * backDirX + perpBackY * backDirY < 0) {
+          perpBackX = -perpBackX;
+          perpBackY = -perpBackY;
+        }
+
+        // Dynamic arch amplitude: subtle natural S-curve when upright, pronounced dorsal arch when bending/slouching
+        const baseBackOffset = posteriorShift;
+        const thoracicArch = baseBackOffset + torsoLen2D * (0.05 + bendMagnitude * 0.24);
+        const lumbarArch = baseBackOffset * 0.75 + torsoLen2D * (bendMagnitude * 0.16);
+
+        // Multi-segment vertebral nodes (T4 Upper Thoracic, T10 Lower Thoracic, L3 Lumbar)
+        const t4Node = {
+          x: pelvisCenter.x + spineVecX * 0.76 + perpBackX * thoracicArch + headForwardX * 0.12,
+          y: pelvisCenter.y + spineVecY * 0.76 + perpBackY * thoracicArch + headForwardY * 0.08,
           vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
         };
-        const lumbarMid = {
-          x: pelvisCenter.x + torsoDx * 0.30 + headShiftX * 0.25,
-          y: pelvisCenter.y + torsoDy * 0.30 + headShiftY * 0.2,
+        const t10Node = {
+          x: pelvisCenter.x + spineVecX * 0.50 + perpBackX * (thoracicArch * 0.92),
+          y: pelvisCenter.y + spineVecY * 0.50 + perpBackY * (thoracicArch * 0.92),
+          vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
+        };
+        const l3Node = {
+          x: pelvisCenter.x + spineVecX * 0.24 + perpBackX * lumbarArch,
+          y: pelvisCenter.y + spineVecY * 0.24 + perpBackY * lumbarArch,
           vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
         };
 
         // 1. Draw Internal Anatomical Bones
-        // Cervical Spine (Skull base to C7)
-        drawBone(headCenter, cervicalBase, 'rgba(255, 255, 255, 0.85)', 3);
+        // Cervical Spine (Skull base -> C7 with slight neck curve)
+        if (headCenter.vis >= 0.35 && cervicalBase.vis >= 0.35) {
+          const cMidX = (headCenter.x + cervicalBase.x) / 2 + perpBackX * (thoracicArch * 0.35);
+          const cMidY = (headCenter.y + cervicalBase.y) / 2 + perpBackY * (thoracicArch * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(headCenter.x, headCenter.y);
+          ctx.quadraticCurveTo(cMidX, cMidY, cervicalBase.x, cervicalBase.y);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
 
-        // Articulated Vertebral Column (C7 -> Thoracic -> Lumbar -> Sacrum)
+        // Articulated Posterior Vertebral Column (C7 -> T4 -> T10 -> L3 -> Sacrum)
         if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
           ctx.beginPath();
           ctx.moveTo(cervicalBase.x, cervicalBase.y);
-          ctx.quadraticCurveTo(thoracicMid.x, thoracicMid.y, lumbarMid.x, lumbarMid.y);
-          ctx.quadraticCurveTo(lumbarMid.x, lumbarMid.y, pelvisCenter.x, pelvisCenter.y);
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+          ctx.quadraticCurveTo(
+            t4Node.x, t4Node.y,
+            (t4Node.x + t10Node.x) / 2, (t4Node.y + t10Node.y) / 2
+          );
+          ctx.quadraticCurveTo(
+            t10Node.x, t10Node.y,
+            (t10Node.x + l3Node.x) / 2, (t10Node.y + l3Node.y) / 2
+          );
+          ctx.quadraticCurveTo(
+            l3Node.x, l3Node.y,
+            pelvisCenter.x, pelvisCenter.y
+          );
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
           ctx.lineWidth = 3.5;
           ctx.lineCap = 'round';
           ctx.stroke();
         }
 
-        // Clavicles & Pelvic Girdle
+        // Clavicles & Pelvic Girdle (anchoring posterior spine to shoulders & hips)
         drawBone(cervicalBase, lShoulder, 'rgba(255, 255, 255, 0.85)', 3);
         drawBone(cervicalBase, rShoulder, 'rgba(255, 255, 255, 0.85)', 3);
         drawBone(pelvisCenter, lHip, 'rgba(255, 255, 255, 0.85)', 3);
@@ -442,7 +533,7 @@
 
         // 2. Normal Anatomical Joints (Small Dots - Single Unified Color, No Face Dots)
         const normalBodyJoints = [
-          cervicalBase, thoracicMid, lumbarMid,
+          cervicalBase, t4Node, t10Node, l3Node,
           lElbow, rElbow,
           lHip, rHip,
           lAnkle, rAnkle,
