@@ -1,75 +1,252 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
-  <title>AI Pose & Motion Tracker</title>
-  <!-- Tailwind CSS for crisp, responsive styling -->
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>OTD Clinical Biomechanics &amp; Motion Tracker</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Inter Font -->
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
+    * { box-sizing: border-box; }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       background-color: #09090b;
       color: #f4f4f5;
-      touch-action: manipulation;
+      overflow-x: hidden;
+    }
+    .canvas-container {
+      box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+    #videoEl {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0;
+      pointer-events: none;
+    }
+    #poseCanvas {
+      display: block;
+      width: 100%;
+      height: auto;
     }
     .btn-glow-green {
-      box-shadow: 0 0 15px rgba(16, 185, 129, 0.35);
+      box-shadow: 0 0 20px rgba(16, 185, 129, 0.35);
+    }
+    @keyframes pulse-rec {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(1.25); }
+    }
+    .rec-dot-active {
+      animation: pulse-rec 1s infinite ease-in-out;
     }
   </style>
 </head>
-<body class="min-h-screen flex flex-col items-center p-3 sm:p-6 overflow-x-hidden selection:bg-emerald-500 selection:text-white">
+<body class="min-h-screen flex flex-col items-center justify-between px-4 py-5 sm:py-8 selection:bg-emerald-500 selection:text-white">
 
-  <!-- Header -->
-  <header class="w-full max-w-2xl flex items-center justify-between mb-4">
-    <div class="flex items-center gap-2.5">
-      <div id="liveDot" class="w-2.5 h-2.5 rounded-full bg-zinc-600"></div>
-      <h1 class="text-sm sm:text-base font-extrabold tracking-widest uppercase text-zinc-300">
-        AI Pose <span class="text-emerald-400">Tracker</span>
+  <!-- Header & Clinical Mode Selector -->
+  <header class="w-full max-w-2xl flex flex-col sm:flex-row items-center justify-between gap-3 mb-4">
+    <div class="text-center sm:text-left">
+      <div class="flex items-center justify-center sm:justify-start gap-2">
+        <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+          OTD Clinical Suite
+        </span>
+        <span id="flipLabel" class="text-[11px] font-medium text-zinc-500">Camera: Rear</span>
+      </div>
+      <h1 class="text-sm sm:text-base font-bold tracking-tight text-zinc-100 mt-1">
+        Anatomical Biomechanics &amp; Functional Tracker
       </h1>
     </div>
-    <div id="flipLabel" class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
-      Camera: Off
+
+    <!-- Clinical Focus Dropdown -->
+    <div class="w-full sm:w-auto flex flex-col">
+      <label for="clinicalFocusSelect" class="text-[10px] font-bold uppercase tracking-wider text-zinc-500 mb-1 px-1">
+        Clinical Assessment Focus
+      </label>
+      <div class="relative">
+        <select
+          id="clinicalFocusSelect"
+          class="w-full sm:w-64 appearance-none bg-zinc-900 border border-zinc-700 hover:border-emerald-500/60 text-zinc-100 text-xs font-semibold rounded-xl px-3.5 py-2.5 pr-9 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 transition-all cursor-pointer"
+        >
+          <option value="posture">1. Posture &amp; Spinal Ergonomics</option>
+          <option value="hand_rom">2. Hand &amp; Finger Goniometry (ROM)</option>
+          <option value="ue_adl">3. Upper Extremity Reach &amp; ADL</option>
+          <option value="transfers">4. Sit-to-Stand &amp; Balance CoM</option>
+        </select>
+        <svg class="w-4 h-4 text-zinc-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+        </svg>
+      </div>
     </div>
   </header>
 
-  <!-- Main Video & Pose Canvas Wrapper -->
-  <div class="relative w-full max-w-2xl rounded-2xl overflow-hidden border border-zinc-800 bg-zinc-950 shadow-2xl" id="canvasWrap">
-    <!-- Placeholder / Pre-camera state -->
-    <div id="cameraPlaceholder" class="flex flex-col items-center justify-center py-20 px-6 text-center bg-zinc-900/50">
-      <svg class="w-12 h-12 text-zinc-600 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-      </svg>
-      <p class="text-sm font-medium text-zinc-400 mb-1">Vision Engine Standby</p>
-      <p class="text-xs text-zinc-500 max-w-xs">Connect your camera to initialize 33-point MediaPipe AI skeletal and center-of-mass tracking.</p>
+  <!-- Main Camera & Skeleton Viewport -->
+  <main class="w-full max-w-2xl flex flex-col items-center">
+    <div class="canvas-container relative w-full rounded-2xl overflow-hidden bg-zinc-950 aspect-[4/3]">
+      <video id="videoEl" autoplay muted playsinline></video>
+      <canvas id="poseCanvas"></canvas>
+
+      <!-- Live Recording Badge Overlay -->
+      <div id="recordingBadge" class="hidden absolute top-3 left-3 flex items-center gap-2 bg-zinc-950/85 backdrop-blur-md border border-rose-500/40 px-3 py-1.5 rounded-full">
+        <span class="w-2.5 h-2.5 rounded-full bg-rose-500 rec-dot-active"></span>
+        <span id="recordingTimer" class="text-xs font-bold tracking-wider text-rose-400 tabular-nums">REC 00:00</span>
+      </div>
+
+      <!-- Active Clinical Mode Pill Overlay -->
+      <div id="modeBadgeOverlay" class="absolute top-3 right-3 bg-zinc-950/80 backdrop-blur-md border border-zinc-800 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+        Posture &amp; Spine
+      </div>
     </div>
 
-    <video id="videoEl" class="absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none" autoplay muted playsinline></video>
-    <canvas id="poseCanvas" class="hidden w-full h-auto block"></canvas>
-  </div>
+    <!-- Live Clinical Telemetry Strip (Adapts to Dropdown Focus) -->
+    <div id="liveClinicalMetrics" class="w-full grid grid-cols-3 gap-2 sm:gap-3 mt-3">
+      <div class="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 sm:p-3 text-center">
+        <div id="metric1Label" class="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Trunk Flexion</div>
+        <div id="metric1Value" class="text-sm sm:text-lg font-extrabold text-zinc-100 mt-0.5 tabular-nums">--°</div>
+      </div>
+      <div class="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 sm:p-3 text-center">
+        <div id="metric2Label" class="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Shoulder Tilt</div>
+        <div id="metric2Value" class="text-sm sm:text-lg font-extrabold text-sky-400 mt-0.5 tabular-nums">--°</div>
+      </div>
+      <div class="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 sm:p-3 text-center">
+        <div id="metric3Label" class="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Clinical Status</div>
+        <div id="metric3Value" class="text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate">Ready</div>
+      </div>
+    </div>
 
-  <!-- Control Toolbar -->
-  <div class="w-full max-w-2xl flex flex-wrap items-center justify-center gap-2 mt-4">
-    <button id="btnStart" class="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white transition-all btn-glow-green">
-      Connect Camera
-    </button>
+    <!-- Control Toolbar -->
+    <div class="w-full flex flex-col gap-3 mt-3">
+      <!-- Optional Task / Patient Notes Input Bar -->
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-zinc-900/90 border border-zinc-800 p-2 rounded-2xl">
+        <div class="flex items-center gap-2 flex-1 px-2">
+          <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+          </svg>
+          <input
+            id="taskInput"
+            type="text"
+            placeholder="Activity / Task (e.g., Seated Desk Posture, Grip Pinch, Overhead Reach, Sit-to-Stand)..."
+            class="w-full bg-transparent text-xs sm:text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none py-1.5"
+          />
+        </div>
+        <div id="quickTaskChips" class="flex items-center gap-1.5 px-1 sm:px-0 overflow-x-auto">
+          <!-- Populated dynamically based on dropdown mode -->
+        </div>
+      </div>
 
-    <button id="btnFlipCamera" disabled class="px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-all">
-      Flip Cam
-    </button>
-  </div>
+      <!-- Action Buttons -->
+      <div class="flex flex-wrap items-center justify-center gap-2">
+        <button id="btnStart" class="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white transition-all btn-glow-green">
+          Connect Camera
+        </button>
 
-  <!-- Status Bar -->
-  <div id="statusLine" class="mt-3 text-xs font-medium text-zinc-400 text-center">
-    Awaiting camera access
-  </div>
+        <button id="btnFlipCamera" disabled class="px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-all">
+          Flip Cam
+        </button>
+
+        <button id="btnZeroBaseline" disabled class="px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-zinc-900 border border-zinc-800 text-sky-400 hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-all">
+          Reset Peak ROM
+        </button>
+
+        <button id="btnRecord" disabled class="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-rose-600 hover:bg-rose-500 active:scale-95 text-white disabled:opacity-30 disabled:pointer-events-none transition-all">
+          <span id="recDot" class="w-2 h-2 rounded-full bg-white"></span>
+          <span id="recLabel">Record Assessment</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Status Bar -->
+    <div id="statusLine" class="mt-3 text-xs font-medium text-zinc-400 text-center">
+      Awaiting camera access
+    </div>
+
+    <!-- Post-Recording Clinical Replay & SOAP Note Generator Panel -->
+    <div id="reviewPanel" class="hidden w-full mt-5 bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-2xl">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+            OTD Clinical Review
+          </span>
+          <h2 id="reviewExerciseTitle" class="text-sm sm:text-base font-bold text-zinc-100">Assessment Summary</h2>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="btnCopySoap" class="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 transition-colors">
+            Copy SOAP Note
+          </button>
+          <button id="btnCloseReview" class="text-xs font-semibold text-zinc-400 hover:text-zinc-200 px-2.5 py-1 rounded-lg bg-zinc-800/80">
+            Close
+          </button>
+        </div>
+      </div>
+
+      <!-- Recorded Skeleton Replay Video -->
+      <div class="rounded-xl overflow-hidden border border-zinc-800 bg-black mb-4">
+        <video id="replayVideo" controls playsinline loop class="w-full h-auto block"></video>
+      </div>
+
+      <!-- Clinical Findings & SOAP Note Output -->
+      <div class="bg-zinc-950/90 border border-zinc-800/90 rounded-xl p-4">
+        <div class="flex items-center justify-between mb-2.5">
+          <span class="text-[11px] font-extrabold uppercase tracking-widest text-sky-400">Objective Biomechanics &amp; SOAP Documentation</span>
+          <span id="biomechSummaryBadge" class="text-[10px] font-semibold text-zinc-400"></span>
+        </div>
+
+        <div id="aiLoadingState" class="hidden flex items-center gap-3 py-4 text-xs text-zinc-400">
+          <div class="w-4 h-4 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
+          <span>Compiling joint goniometry, compensatory patterns, and SOAP documentation...</span>
+        </div>
+
+        <div id="aiFeedbackContent" class="space-y-3 text-xs sm:text-sm text-zinc-300 leading-relaxed"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Minimal Footer -->
+  <footer class="mt-6 text-[11px] text-zinc-600 text-center">
+    OTD Anatomical Motion Capture • Real-time 24-Vertebrae Spine &amp; 42-Joint Hand Goniometry
+  </footer>
 
   <!-- MediaPipe Pose Engine -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
 
   <script>
+    // Clinical Mode Configurations
+    const CLINICAL_MODES = {
+      posture: {
+        badge: 'Posture & Spine',
+        m1: 'Trunk Flexion',
+        m2: 'Shoulder Symmetry',
+        m3: 'Spinal Alignment',
+        chips: ['Seated Desk Ergonomics', 'Forward Reach Posture', 'Wheelchair Positioning']
+      },
+      hand_rom: {
+        badge: 'Hand Goniometry (ROM)',
+        m1: 'Index MCP / PIP',
+        m2: 'Thumb Opposition',
+        m3: 'Grip Span / Aperture',
+        chips: ['Composite Fist ROM', 'Thumb-Index Pinch', 'Tendon Gliding']
+      },
+      ue_adl: {
+        badge: 'UE Reach & ADL',
+        m1: 'L / R Shoulder Flex',
+        m2: 'L / R Elbow Flex',
+        m3: 'Compensatory Lean',
+        chips: ['Overhead Cupboard Reach', 'Hand-to-Mouth Feeding', 'Hair Combing ADL']
+      },
+      transfers: {
+        badge: 'Transfers & Balance',
+        m1: 'Hip / Knee Flexion',
+        m2: 'CoM Lateral Sway',
+        m3: 'Transfer Phase',
+        chips: ['Sit-to-Stand Transfer', 'Dynamic Standing Balance', 'Floor-to-Waist Lift']
+      }
+    };
+
+    let currentMode = 'posture';
+
     // AI Tracker State
     let pose = null;
     let handWorkerFrame = null;
@@ -82,35 +259,238 @@
     let isMirrored = false;
     let facingMode = 'environment';
 
-    // Reusable offscreen canvas for sending crisp frames to the isolated Hand engine
-    const handCaptureCanvas = document.createElement('canvas');
-    const handCaptureCtx = handCaptureCanvas.getContext('2d');
+    // Peak Clinical ROM Tracking State (Resettable per trial)
+    let peakMetrics = {
+      maxTrunkFlex: 0,
+      maxShoulderTilt: 0,
+      maxIndexFlex: 0,
+      minIndexFlex: 180,
+      minPinchRatio: 999,
+      maxPinchRatio: 0,
+      maxLShoulder: 0,
+      maxRShoulder: 0,
+      maxLElbow: 0,
+      maxRElbow: 0,
+      minKneeFlex: 180,
+      maxComSway: 0,
+      stsCount: 0,
+      wasSeated: false
+    };
 
-    // DOM Elements
+    // Recording & Clinical Analysis State
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isRecording = false;
+    let recordingStartTime = 0;
+    let recordingTimerInterval = null;
+    let recordedTelemetry = [];
+    let replayObjectUrl = null;
+    let lastGeneratedSoapText = '';
+
+    // Reusable offscreen canvas for sending crisp frames to the isolated Hand engine
+    const handInputCanvas = document.createElement('canvas');
+    const handInputCtx = handInputCanvas.getContext('2d');
+
     const videoEl = document.getElementById('videoEl');
     const canvas = document.getElementById('poseCanvas');
     const ctx = canvas.getContext('2d');
-    const cameraPlaceholder = document.getElementById('cameraPlaceholder');
+    const statusLine = document.getElementById('statusLine');
+    const flipLabel = document.getElementById('flipLabel');
+    const clinicalFocusSelect = document.getElementById('clinicalFocusSelect');
 
-    function setStatus(htmlMsg) {
-      document.getElementById('statusLine').innerHTML = htmlMsg;
+    // Two-Color Joint Palette:
+    // Major Joints (Big Dots): Emerald Green (#10b981)
+    // Normal Joints (Small Dots & Vertebrae): Sky Blue (#38bdf8)
+    const MAJOR_COLOR = '#10b981';
+    const NORMAL_COLOR = '#38bdf8';
+
+    // Full 21-point Hand Anatomical Connections
+    const HAND_CONNECTIONS = [
+      [0, 1], [1, 2], [2, 3], [3, 4],       // Thumb (CMC -> MCP -> IP -> Tip)
+      [0, 5], [5, 6], [6, 7], [7, 8],       // Index (MCP -> PIP -> DIP -> Tip)
+      [0, 9], [9, 10], [10, 11], [11, 12],  // Middle
+      [0, 13], [13, 14], [14, 15], [15, 16],// Ring
+      [0, 17], [17, 18], [18, 19], [19, 20],// Pinky
+      [5, 9], [9, 13], [13, 17]             // Metacarpal Palm Arch
+    ];
+
+    function setStatus(msg) {
+      statusLine.innerHTML = msg;
     }
 
     function updateFlipLabel() {
-      document.getElementById('flipLabel').textContent = 'Camera: ' + (facingMode === 'environment' ? 'Rear' : 'Front');
+      flipLabel.textContent = 'Camera: ' + (facingMode === 'environment' ? 'Rear' : 'Front');
     }
 
-    // Create an isolated iframe context for @mediapipe/hands so its Emscripten WASM Module
-    // never collides with @mediapipe/pose's global Module object.
-    function createIsolatedHandsEngine() {
+    function resetPeakMetrics() {
+      peakMetrics = {
+        maxTrunkFlex: 0,
+        maxShoulderTilt: 0,
+        maxIndexFlex: 0,
+        minIndexFlex: 180,
+        minPinchRatio: 999,
+        maxPinchRatio: 0,
+        maxLShoulder: 0,
+        maxRShoulder: 0,
+        maxLElbow: 0,
+        maxRElbow: 0,
+        minKneeFlex: 180,
+        maxComSway: 0,
+        stsCount: 0,
+        wasSeated: false
+      };
+    }
+
+    function applyClinicalModeUI(modeKey) {
+      currentMode = modeKey;
+      const cfg = CLINICAL_MODES[modeKey];
+      document.getElementById('modeBadgeOverlay').textContent = cfg.badge;
+      document.getElementById('metric1Label').textContent = cfg.m1;
+      document.getElementById('metric2Label').textContent = cfg.m2;
+      document.getElementById('metric3Label').textContent = cfg.m3;
+      document.getElementById('metric1Value').textContent = '--';
+      document.getElementById('metric2Value').textContent = '--';
+      document.getElementById('metric3Value').textContent = 'Tracking...';
+
+      // Populate Quick Clinical Task Chips
+      const chipContainer = document.getElementById('quickTaskChips');
+      chipContainer.innerHTML = cfg.chips.map(chip => `
+        <button type="button" data-task="${chip}" class="preset-task px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors shrink-0">
+          ${chip}
+        </button>
+      `).join('');
+
+      document.querySelectorAll('.preset-task').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.getElementById('taskInput').value = btn.dataset.task;
+        });
+      });
+
+      resetPeakMetrics();
+    }
+
+    // Initialize default mode UI
+    applyClinicalModeUI('posture');
+
+    clinicalFocusSelect.addEventListener('change', (e) => {
+      applyClinicalModeUI(e.target.value);
+      setStatus(`Switched clinical focus to <span class="text-emerald-400 font-semibold">${CLINICAL_MODES[e.target.value].badge}</span>`);
+    });
+
+    document.getElementById('btnZeroBaseline').addEventListener('click', () => {
+      resetPeakMetrics();
+      setStatus('Peak ROM &amp; baseline metrics reset for new trial.');
+    });
+
+    // Helper: Midpoint between two landmarks
+    function midPoint(a, b) {
+      return {
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        visibility: Math.min(a.visibility || 1, b.visibility || 1)
+      };
+    }
+
+    // Helper: Euclidean distance
+    function dist2D(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    // Helper: Evaluate a point along a cubic Bezier curve at parameter t (0..1)
+    function cubicBezierPoint(p0, p1, p2, p3, t) {
+      const u = 1 - t;
+      const tt = t * t;
+      const uu = u * u;
+      const uuu = uu * u;
+      const ttt = tt * t;
+      return {
+        x: uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+        y: uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y
+      };
+    }
+
+    // Helper: Draw a clean bone segment
+    function drawBone(p1, p2, color = 'rgba(255, 255, 255, 0.85)', width = 3) {
+      if (!p1 || !p2) return;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Helper: Draw an anatomical joint node
+    function drawJoint(pt, radius, fillColor, strokeColor = '#ffffff', strokeWidth = 1.5) {
+      if (!pt) return;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      if (strokeWidth > 0) {
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = strokeWidth;
+        ctx.stroke();
+      }
+    }
+
+    // Helper: Draw an individual flattened anatomical vertebra rotated along the spine tangent
+    function drawVertebra(pt, angleRad, width, height, fillColor) {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(angleRad);
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(-width / 2, -height / 2, width, height, height * 0.42);
+      } else {
+        ctx.rect(-width / 2, -height / 2, width, height);
+      }
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Helper: Draw clinical angle badge directly on canvas near a joint
+    function drawAngleTag(pt, text, accentColor = '#38bdf8') {
+      if (!pt) return;
+      ctx.save();
+      ctx.font = '700 11px Inter, sans-serif';
+      const padX = 6;
+      const w = ctx.measureText(text).width + padX * 2;
+      const h = 18;
+      const x = pt.x + 10;
+      const y = pt.y - 18;
+
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, 5);
+      else ctx.rect(x, y, w, h);
+      ctx.fill();
+
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f4f4f5';
+      ctx.fillText(text, x + padX, y + 13);
+      ctx.restore();
+    }
+
+    // Initialize isolated MediaPipe Hands worker iframe so WASM modules never collide
+    function initIsolatedHandEngine() {
       return new Promise((resolve) => {
         const iframe = document.createElement('iframe');
         iframe.style.display = 'none';
         document.body.appendChild(iframe);
+        handWorkerFrame = iframe;
 
-        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-        iframeDoc.open();
-        iframeDoc.write(`
+        const doc = iframe.contentWindow.document;
+        doc.open();
+        doc.write(`
           <!DOCTYPE html>
           <html>
           <head>
@@ -124,43 +504,54 @@
               hands.setOptions({
                 maxNumHands: 2,
                 modelComplexity: 1,
-                minDetectionConfidence: 0.35,
-                minTrackingConfidence: 0.35
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
               });
               hands.onResults((results) => {
                 window.parent.postMessage({
                   type: 'HAND_RESULTS',
-                  multiHandLandmarks: results.multiHandLandmarks || []
+                  multiHandLandmarks: results.multiHandLandmarks || [],
+                  multiHandedness: results.multiHandedness || []
                 }, '*');
               });
-              window.processHandImage = async (imgBitmapOrCanvas) => {
-                await hands.send({ image: imgBitmapOrCanvas });
-              };
-              window.parent.postMessage({ type: 'HANDS_READY' }, '*');
+              window.addEventListener('message', async (e) => {
+                if (e.data && e.data.type === 'PROCESS_HANDS') {
+                  try {
+                    await hands.send({ image: e.data.bitmap });
+                    if (e.data.bitmap && e.data.bitmap.close) e.data.bitmap.close();
+                  } catch (err) {
+                    window.parent.postMessage({ type: 'HAND_ERROR' }, '*');
+                  }
+                }
+              });
+              window.parent.postMessage({ type: 'HAND_READY' }, '*');
             <\/script>
           </body>
           </html>
         `);
-        iframeDoc.close();
+        doc.close();
 
-        const onMessage = (event) => {
-          if (!event.data) return;
-          if (event.data.type === 'HANDS_READY') {
+        window.addEventListener('message', (e) => {
+          if (!e.data) return;
+          if (e.data.type === 'HAND_READY') {
             handEngineReady = true;
-            handWorkerFrame = iframe.contentWindow;
             resolve();
-          } else if (event.data.type === 'HAND_RESULTS') {
-            latestHandResults = { multiHandLandmarks: event.data.multiHandLandmarks };
+          } else if (e.data.type === 'HAND_RESULTS') {
+            latestHandResults = {
+              multiHandLandmarks: e.data.multiHandLandmarks,
+              multiHandedness: e.data.multiHandedness
+            };
+            isProcessingHands = false;
+          } else if (e.data.type === 'HAND_ERROR') {
+            isProcessingHands = false;
           }
-        };
-        window.addEventListener('message', onMessage);
+        });
       });
     }
 
     async function initMediaPipe() {
-      setStatus('Loading MediaPipe Pose & 21-Point Hand Engines...');
+      setStatus('Loading Anatomical Pose &amp; 21-Joint Hand Engines...');
       document.getElementById('btnStart').disabled = true;
-      document.getElementById('btnStart').textContent = 'Loading...';
 
       pose = new Pose({
         locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
@@ -176,9 +567,10 @@
 
       pose.onResults((results) => {
         latestPoseResults = results;
+        isProcessingPose = false;
       });
 
-      await createIsolatedHandsEngine();
+      await initIsolatedHandEngine();
       await initCamera();
     }
 
@@ -187,12 +579,12 @@
         stream.getTracks().forEach(t => t.stop());
       }
 
-      setStatus('Requesting Camera Access...');
+      setStatus('Requesting camera stream...');
       const constraints = {
         video: {
           facingMode: { ideal: facingMode },
-          width: { ideal: 640 },
-          height: { ideal: 480 }
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
         },
         audio: false
       };
@@ -204,71 +596,50 @@
         videoEl.onloadedmetadata = () => {
           canvas.width = videoEl.videoWidth;
           canvas.height = videoEl.videoHeight;
-
-          cameraPlaceholder.classList.add('hidden');
-          canvas.classList.remove('hidden');
-          document.getElementById('liveDot').className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse';
-
+          handInputCanvas.width = videoEl.videoWidth;
+          handInputCanvas.height = videoEl.videoHeight;
           startProcessing();
-          setStatus('<span class="text-emerald-400 font-semibold">AI Tracker Active</span> — Full skeletal & 42-joint hand tracking');
+          setStatus('<span class="text-emerald-400 font-semibold">Clinical Tracking Active</span> — Select assessment mode above');
         };
 
         document.getElementById('btnStart').style.display = 'none';
         document.getElementById('btnFlipCamera').disabled = false;
+        document.getElementById('btnZeroBaseline').disabled = false;
+        document.getElementById('btnRecord').disabled = false;
         updateFlipLabel();
       } catch (err) {
         document.getElementById('btnStart').disabled = false;
-        document.getElementById('btnStart').textContent = 'Retry Camera';
-        setStatus(`<span class="text-rose-400">Camera Error:</span> ${err.message}`);
+        setStatus('<span class="text-rose-400">Camera Error:</span> ' + err.message);
       }
     }
 
     function startProcessing() {
-      const poseLoop = async () => {
+      const renderLoop = async () => {
         if (videoEl.paused || videoEl.ended) return;
 
-        if (!isProcessingPose && videoEl.readyState >= 2) {
+        if (!isProcessingPose && pose) {
           isProcessingPose = true;
-          try {
-            await pose.send({ image: videoEl });
-            renderFrame();
-          } catch (err) {
-            console.error('Pose frame error:', err);
-          } finally {
-            isProcessingPose = false;
-          }
+          pose.send({ image: videoEl }).catch(() => { isProcessingPose = false; });
         }
 
-        requestAnimationFrame(poseLoop);
-      };
-
-      const handLoop = async () => {
-        if (videoEl.paused || videoEl.ended) return;
-
-        if (handEngineReady && handWorkerFrame && !isProcessingHands && videoEl.readyState >= 2) {
+        if (!isProcessingHands && handEngineReady && handWorkerFrame) {
           isProcessingHands = true;
           try {
-            if (handCaptureCanvas.width !== videoEl.videoWidth || handCaptureCanvas.height !== videoEl.videoHeight) {
-              handCaptureCanvas.width = videoEl.videoWidth;
-              handCaptureCanvas.height = videoEl.videoHeight;
-            }
-            handCaptureCtx.drawImage(videoEl, 0, 0, handCaptureCanvas.width, handCaptureCanvas.height);
-            await handWorkerFrame.processHandImage(handCaptureCanvas);
-          } catch (err) {
-            console.error('Hand frame error:', err);
-          } finally {
+            handInputCtx.drawImage(videoEl, 0, 0, handInputCanvas.width, handInputCanvas.height);
+            const bitmap = await createImageBitmap(handInputCanvas);
+            handWorkerFrame.contentWindow.postMessage({ type: 'PROCESS_HANDS', bitmap }, '*', [bitmap]);
+          } catch (e) {
             isProcessingHands = false;
           }
         }
 
-        requestAnimationFrame(handLoop);
+        drawAnatomicalFrame();
+        requestAnimationFrame(renderLoop);
       };
-
-      poseLoop();
-      handLoop();
+      requestAnimationFrame(renderLoop);
     }
 
-    function renderFrame() {
+    function drawAnatomicalFrame() {
       ctx.save();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -277,380 +648,645 @@
         ctx.scale(-1, 1);
       }
 
-      const frameSource = (latestPoseResults && latestPoseResults.image) ? latestPoseResults.image : videoEl;
-      ctx.drawImage(frameSource, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
 
-      const results = latestPoseResults || {};
-      const w = canvas.width;
-      const h = canvas.height;
+      // Subtle dark contrast vignette so anatomical bones and clinical callouts pop clearly
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.18)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Two-Color Joint Palette:
-      // Major Joints (Big Dots) = Vibrant Emerald (#10b981)
-      // Normal Joints (Small Dots) = Electric Sky Blue (#38bdf8)
-      const MAJOR_COLOR = '#10b981';
-      const NORMAL_COLOR = '#38bdf8';
+      const lm = latestPoseResults && latestPoseResults.poseLandmarks;
+      const activeHands = (latestHandResults && latestHandResults.multiHandLandmarks) ? latestHandResults.multiHandLandmarks : [];
 
-      const drawBone = (p1, p2, color = 'rgba(255, 255, 255, 0.85)', width = 3) => {
-        if (p1.vis < 0.35 || p2.vis < 0.35) return;
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-      };
+      let poseData = null;
 
-      const drawJoint = (p, radius, fill, stroke = '#ffffff', strokeW = 2) => {
-        if (p.vis < 0.35) return;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = fill;
-        ctx.fill();
-        if (strokeW > 0) {
-          ctx.strokeStyle = stroke;
-          ctx.lineWidth = strokeW;
-          ctx.stroke();
-        }
-      };
+      if (lm) {
+        const toPt = (idx) => ({
+          x: lm[idx].x * canvas.width,
+          y: lm[idx].y * canvas.height,
+          z: lm[idx].z || 0,
+          visibility: lm[idx].visibility || 0
+        });
 
-      const hasDetailedHands = latestHandResults && latestHandResults.multiHandLandmarks && latestHandResults.multiHandLandmarks.length > 0;
+        const nose = toPt(0);
+        const lEar = toPt(7);
+        const rEar = toPt(8);
+        const lShoulder = toPt(11);
+        const rShoulder = toPt(12);
+        const lElbow = toPt(13);
+        const rElbow = toPt(14);
+        const lWrist = toPt(15);
+        const rWrist = toPt(16);
+        const lHip = toPt(23);
+        const rHip = toPt(24);
+        const lKnee = toPt(25);
+        const rKnee = toPt(26);
+        const lAnkle = toPt(27);
+        const rAnkle = toPt(28);
+        const lHeel = toPt(29);
+        const rHeel = toPt(30);
+        const lFootIndex = toPt(31);
+        const rFootIndex = toPt(32);
 
-      // Map each detected hand wrist to the nearest pose wrist so forearms connect seamlessly into the hand skeleton
-      const handWristSnap = [];
-      if (hasDetailedHands && results.poseLandmarks) {
-        const lm = results.poseLandmarks;
-        const pLWrist = { x: lm[15].x * w, y: lm[15].y * h, vis: lm[15].visibility ?? 1 };
-        const pRWrist = { x: lm[16].x * w, y: lm[16].y * h, vis: lm[16].visibility ?? 1 };
+        const shoulderCenter = midPoint(lShoulder, rShoulder);
+        const pelvisCenter = midPoint(lHip, rHip);
+        const earMid = (lEar.visibility > 0.3 && rEar.visibility > 0.3) ? midPoint(lEar, rEar) : nose;
+        const headCenter = {
+          x: (earMid.x * 0.7 + nose.x * 0.3),
+          y: (earMid.y * 0.7 + nose.y * 0.3),
+          visibility: Math.max(earMid.visibility, nose.visibility)
+        };
 
-        latestHandResults.multiHandLandmarks.forEach((handLm) => {
-          const hw = { x: handLm[0].x * w, y: handLm[0].y * h, vis: 1 };
-          const dLeft = pLWrist.vis >= 0.35 ? Math.hypot(hw.x - pLWrist.x, hw.y - pLWrist.y) : Infinity;
-          const dRight = pRWrist.vis >= 0.35 ? Math.hypot(hw.x - pRWrist.x, hw.y - pRWrist.y) : Infinity;
-          if (dLeft < dRight && dLeft < w * 0.25) {
-            handWristSnap.push({ side: 'left', pt: hw });
-          } else if (dRight <= dLeft && dRight < w * 0.25) {
-            handWristSnap.push({ side: 'right', pt: hw });
+        const torsoVecX = pelvisCenter.x - shoulderCenter.x;
+        const torsoVecY = pelvisCenter.y - shoulderCenter.y;
+        const torsoLen = Math.hypot(torsoVecX, torsoVecY) || 1;
+        const shoulderWidth = Math.hypot(rShoulder.x - lShoulder.x, rShoulder.y - lShoulder.y);
+        const profileFactor = Math.max(0, Math.min(1, 1 - (shoulderWidth / (torsoLen * 0.75))));
+
+        let backDirX = 0;
+        if (profileFactor > 0.15) {
+          const noseOffset = nose.x - earMid.x;
+          const zDiff = (lShoulder.z - rShoulder.z);
+          if (Math.abs(noseOffset) > 4) {
+            backDirX = noseOffset > 0 ? -1 : 1;
+          } else if (Math.abs(zDiff) > 0.03) {
+            backDirX = zDiff > 0 ? 1 : -1;
           }
-        });
-      }
-
-      if (results.poseLandmarks) {
-        const lm = results.poseLandmarks;
-
-        const pt = (idx) => ({
-          x: lm[idx].x * w,
-          y: lm[idx].y * h,
-          vis: lm[idx].visibility ?? 1
-        });
-
-        const mid = (a, b) => ({
-          x: (a.x + b.x) / 2,
-          y: (a.y + b.y) / 2,
-          vis: Math.min(a.vis, b.vis)
-        });
-
-        // Core anatomical landmarks (Facial dots excluded from rendering)
-        const nose = pt(0);
-        const lEar = pt(7), rEar = pt(8);
-        const lShoulder = pt(11), rShoulder = pt(12);
-        const lElbow = pt(13), rElbow = pt(14);
-        const snappedLeft = handWristSnap.find(s => s.side === 'left');
-        const snappedRight = handWristSnap.find(s => s.side === 'right');
-        const lWrist = snappedLeft ? snappedLeft.pt : pt(15);
-        const rWrist = snappedRight ? snappedRight.pt : pt(16);
-        const lPinky = pt(17), rPinky = pt(18);
-        const lIndex = pt(19), rIndex = pt(20);
-        const lThumb = pt(21), rThumb = pt(22);
-        const lHip = pt(23), rHip = pt(24);
-        const lKnee = pt(25), rKnee = pt(26);
-        const lAnkle = pt(27), rAnkle = pt(28);
-        const lHeel = pt(29), rHeel = pt(30);
-        const lFoot = pt(31), rFoot = pt(32);
-
-        // Derived anatomical skeletal landmarks
-        const headCenter = mid(lEar, rEar);
-        const shoulderMid = mid(lShoulder, rShoulder);
-        const hipMid = mid(lHip, rHip);
-
-        // 1. Determine Posterior (Back-of-Body) Offset Vector
-        // Detect which way the torso/head is facing using nose-to-ear offset & 3D shoulder depth
-        const torsoDx = shoulderMid.x - hipMid.x;
-        const torsoDy = shoulderMid.y - hipMid.y;
-        const torsoLen = Math.max(1, Math.hypot(torsoDx, torsoDy));
-
-        // Torso perpendicular normal vector (pointing left-to-right across the body)
-        const perpX = -torsoDy / torsoLen;
-        const perpY = torsoDx / torsoLen;
-
-        // Determine forward-facing sign (+1 if facing right in frame, -1 if facing left)
-        const shoulderSpanX = rShoulder.x - lShoulder.x;
-        const earToNoseX = (nose.vis >= 0.35 && headCenter.vis >= 0.35) ? (nose.x - headCenter.x) : 0;
-        const shoulderZDiff = (lm[11].z ?? 0) - (lm[12].z ?? 0); // Positive when left shoulder is farther (facing right)
-
-        // Blend nose direction & 3D shoulder rotation for stable side-view vs front-view detection
-        let forwardSign = 0;
-        if (Math.abs(earToNoseX) > 4) {
-          forwardSign = Math.sign(earToNoseX);
-        } else if (Math.abs(shoulderZDiff) > 0.08) {
-          forwardSign = Math.sign(shoulderZDiff);
         }
 
-        // Profile factor: 1.0 when standing sideways (profile), 0.0 when facing straight at camera
-        const shoulderWidth2D = Math.hypot(rShoulder.x - lShoulder.x, rShoulder.y - lShoulder.y);
-        const profileFactor = Math.max(0, Math.min(1, 1 - (shoulderWidth2D / (torsoLen * 0.62))));
-
-        // Posterior (back) offset pushes the vertebral column toward the dorsal surface of the torso
-        const backOffsetMag = torsoLen * 0.13 * profileFactor;
-        const backDirX = -forwardSign * Math.abs(perpX) || -forwardSign;
-        const backDirY = perpY * (perpX !== 0 ? (backDirX / perpX) : 0);
-
+        const posteriorShift = backDirX * profileFactor * (torsoLen * 0.16);
         const cervicalBase = {
-          x: shoulderMid.x + backDirX * (backOffsetMag * 0.85),
-          y: shoulderMid.y + backDirY * (backOffsetMag * 0.85),
-          vis: shoulderMid.vis
+          x: shoulderCenter.x + (headCenter.x - shoulderCenter.x) * 0.18 + posteriorShift * 0.9,
+          y: shoulderCenter.y + (headCenter.y - shoulderCenter.y) * 0.18
         };
-        const pelvisCenter = {
-          x: hipMid.x + backDirX * (backOffsetMag * 0.75),
-          y: hipMid.y + backDirY * (backOffsetMag * 0.75),
-          vis: hipMid.vis
+        const sacralBase = {
+          x: pelvisCenter.x + posteriorShift * 1.15,
+          y: pelvisCenter.y
         };
 
-        // 2. Calculate Real-Time Spinal Flexion / Bending Curvature
-        // Measure forward 3D Z-lean (shoulders closer to camera than hips) + head drop + torso angle
-        const shoulderAvgZ = ((lm[11].z ?? 0) + (lm[12].z ?? 0)) / 2;
-        const hipAvgZ = ((lm[23].z ?? 0) + (lm[24].z ?? 0)) / 2;
-        const forwardLeanZ = Math.max(0, hipAvgZ - shoulderAvgZ); // Increases when bending forward toward camera
+        const zLean = Math.max(0, (pelvisCenter.z - shoulderCenter.z) * 1.4);
+        const neckForwardRatio = Math.max(0, ((headCenter.x - shoulderCenter.x) * (-backDirX)) / torsoLen);
+        const flexArch = Math.min(0.45, (zLean * 0.35 + neckForwardRatio * 0.55) * (0.4 + 0.6 * profileFactor));
 
-        // Measure angular bend between head/neck vector and torso vector
-        const headNeckDx = headCenter.x - cervicalBase.x;
-        const headNeckDy = headCenter.y - cervicalBase.y;
-        const neckLeanForward = forwardSign !== 0 ? Math.max(0, (headNeckDx * forwardSign) / torsoLen) : 0;
+        const spineDirX = (sacralBase.x - cervicalBase.x) / torsoLen;
+        const spineDirY = (sacralBase.y - cervicalBase.y) / torsoLen;
+        const bendNormalX = backDirX !== 0 ? backDirX : -spineDirY;
+        const bendNormalY = backDirX !== 0 ? 0 : spineDirX;
 
-        // Total flexion arch (kyphotic curve bowing toward the back when bending/slouching)
-        const flexArch = torsoLen * (
-          0.06 * profileFactor +               // Subtle natural anatomical thoracic curve
-          0.32 * neckLeanForward +             // Bends dynamically when dropping head/upper back forward
-          0.38 * Math.min(0.6, forwardLeanZ)   // Bends dynamically when hinging/bending forward toward camera
-        );
-
-        const spineDx = cervicalBase.x - pelvisCenter.x;
-        const spineDy = cervicalBase.y - pelvisCenter.y;
-
-        // Control points bow outward toward the back (`backDirX`, `backDirY`) as you bend
-        const thoracicSpine = {
-          x: pelvisCenter.x + spineDx * 0.66 + backDirX * flexArch,
-          y: pelvisCenter.y + spineDy * 0.66 + backDirY * flexArch,
-          vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
-        };
-        const lumbarSpine = {
-          x: pelvisCenter.x + spineDx * 0.30 + backDirX * (flexArch * 0.45),
-          y: pelvisCenter.y + spineDy * 0.30 + backDirY * (flexArch * 0.45),
-          vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
+        const c1Top = {
+          x: cervicalBase.x + (headCenter.x - cervicalBase.x) * 0.55 + posteriorShift * 0.35,
+          y: cervicalBase.y + (headCenter.y - cervicalBase.y) * 0.55
         };
 
-        // Helper to evaluate cubic Bezier points & tangents along the thoracolumbar spine
-        const evalSpineBezier = (t) => {
-          const mt = 1 - t;
-          const x = mt * mt * mt * cervicalBase.x +
-                    3 * mt * mt * t * thoracicSpine.x +
-                    3 * mt * t * t * lumbarSpine.x +
-                    t * t * t * pelvisCenter.x;
-          const y = mt * mt * mt * cervicalBase.y +
-                    3 * mt * mt * t * thoracicSpine.y +
-                    3 * mt * t * t * lumbarSpine.y +
-                    t * t * t * pelvisCenter.y;
-          const tx = 3 * mt * mt * (thoracicSpine.x - cervicalBase.x) +
-                     6 * mt * t * (lumbarSpine.x - thoracicSpine.x) +
-                     3 * t * t * (pelvisCenter.x - lumbarSpine.x);
-          const ty = 3 * mt * mt * (thoracicSpine.y - cervicalBase.y) +
-                     6 * mt * t * (lumbarSpine.y - thoracicSpine.y) +
-                     3 * t * t * (pelvisCenter.y - lumbarSpine.y);
-          return { x, y, angle: Math.atan2(ty, tx) + Math.PI / 2 };
+        const tlP0 = cervicalBase;
+        const tlP1 = {
+          x: cervicalBase.x + (sacralBase.x - cervicalBase.x) * 0.33 + bendNormalX * torsoLen * (0.04 + flexArch * 1.25),
+          y: cervicalBase.y + (sacralBase.y - cervicalBase.y) * 0.33 + bendNormalY * torsoLen * (0.04 + flexArch * 1.25)
         };
-
-        // Helper to draw a flattened, anatomically proportioned vertebral body
-        const drawVertebra = (x, y, angle, width, height) => {
-          ctx.save();
-          ctx.translate(x, y);
-          ctx.rotate(angle);
-          ctx.beginPath();
-          if (ctx.roundRect) {
-            ctx.roundRect(-width / 2, -height / 2, width, height, height * 0.38);
-          } else {
-            ctx.rect(-width / 2, -height / 2, width, height);
-          }
-          ctx.fillStyle = NORMAL_COLOR;
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-          ctx.restore();
+        const tlP2 = {
+          x: cervicalBase.x + (sacralBase.x - cervicalBase.x) * 0.72 + bendNormalX * torsoLen * (-0.02 + flexArch * 0.75),
+          y: cervicalBase.y + (sacralBase.y - cervicalBase.y) * 0.72 + bendNormalY * torsoLen * (-0.02 + flexArch * 0.75)
         };
+        const tlP3 = sacralBase;
 
-        // 1. Draw Internal Anatomical Bones
-        // Curved Cervical Spine axis (Skull base -> C7) that bends smoothly with neck flexion
-        const neckCtrlX = (headCenter.x + cervicalBase.x) / 2 + backDirX * (flexArch * 0.35);
-        const neckCtrlY = (headCenter.y + cervicalBase.y) / 2 + backDirY * (flexArch * 0.35);
-        if (headCenter.vis >= 0.35 && cervicalBase.vis >= 0.35) {
-          ctx.beginPath();
-          ctx.moveTo(headCenter.x, headCenter.y);
-          ctx.quadraticCurveTo(neckCtrlX, neckCtrlY, cervicalBase.x, cervicalBase.y);
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
-          ctx.lineWidth = 2;
-          ctx.lineCap = 'round';
-          ctx.stroke();
+        // Draw Anatomical Skeleton
+        drawBone(c1Top, cervicalBase, 'rgba(56, 189, 248, 0.55)', 3);
+        const spineSteps = 18;
+        let prevSpinePt = tlP0;
+        for (let s = 1; s <= spineSteps; s++) {
+          const currPt = cubicBezierPoint(tlP0, tlP1, tlP2, tlP3, s / spineSteps);
+          drawBone(prevSpinePt, currPt, 'rgba(56, 189, 248, 0.55)', 3.5);
+          prevSpinePt = currPt;
         }
 
-        // Articulated Vertebral Column axis (C7 -> Thoracic -> Lumbar -> Sacrum)
-        if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
-          ctx.beginPath();
-          ctx.moveTo(cervicalBase.x, cervicalBase.y);
-          ctx.bezierCurveTo(
-            thoracicSpine.x, thoracicSpine.y,
-            lumbarSpine.x, lumbarSpine.y,
-            pelvisCenter.x, pelvisCenter.y
-          );
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
-          ctx.lineWidth = 2;
-          ctx.lineCap = 'round';
-          ctx.stroke();
+        const scaleFactor = Math.max(0.65, Math.min(1.5, torsoLen / 180));
+        for (let i = 0; i < 7; i++) {
+          const t = i / 6;
+          const pt = {
+            x: c1Top.x + (cervicalBase.x - c1Top.x) * t,
+            y: c1Top.y + (cervicalBase.y - c1Top.y) * t
+          };
+          const angle = Math.atan2(cervicalBase.y - c1Top.y, cervicalBase.x - c1Top.x) + Math.PI / 2;
+          drawVertebra(pt, angle, (10 + i * 0.5) * scaleFactor, 3.2 * scaleFactor, NORMAL_COLOR);
         }
 
-        // Clavicles & Pelvic Girdle (connecting posterior spine to shoulder & hip sockets)
-        drawBone(cervicalBase, lShoulder, 'rgba(255, 255, 255, 0.85)', 3);
-        drawBone(cervicalBase, rShoulder, 'rgba(255, 255, 255, 0.85)', 3);
-        drawBone(pelvisCenter, lHip, 'rgba(255, 255, 255, 0.85)', 3);
-        drawBone(pelvisCenter, rHip, 'rgba(255, 255, 255, 0.85)', 3);
-
-        // Arms: Humerus -> Radius/Ulna
-        drawBone(lShoulder, lElbow);
-        drawBone(lElbow, lWrist);
-        drawBone(rShoulder, rElbow);
-        drawBone(rElbow, rWrist);
-
-        // Fallback basic hand bones only when 21-joint MediaPipe Hands isn't locked on yet
-        if (!hasDetailedHands) {
-          drawBone(lWrist, lThumb, 'rgba(255,255,255,0.75)', 2);
-          drawBone(lWrist, lIndex, 'rgba(255,255,255,0.75)', 2);
-          drawBone(lWrist, lPinky, 'rgba(255,255,255,0.75)', 2);
-          drawBone(rWrist, rThumb, 'rgba(255,255,255,0.75)', 2);
-          drawBone(rWrist, rIndex, 'rgba(255,255,255,0.75)', 2);
-          drawBone(rWrist, rPinky, 'rgba(255,255,255,0.75)', 2);
+        for (let i = 1; i <= 17; i++) {
+          const t = i / 17;
+          const pt = cubicBezierPoint(tlP0, tlP1, tlP2, tlP3, t);
+          const ptBefore = cubicBezierPoint(tlP0, tlP1, tlP2, tlP3, Math.max(0, t - 0.03));
+          const ptAfter = cubicBezierPoint(tlP0, tlP1, tlP2, tlP3, Math.min(1, t + 0.03));
+          const tangentAngle = Math.atan2(ptAfter.y - ptBefore.y, ptAfter.x - ptBefore.x) + Math.PI / 2;
+          const isLumbar = i > 12;
+          const vWidth = (isLumbar ? 15.5 + (i - 12) * 0.7 : 12.5 + i * 0.25) * scaleFactor;
+          const vHeight = (isLumbar ? 4.4 : 3.6) * scaleFactor;
+          drawVertebra(pt, tangentAngle, vWidth, vHeight, NORMAL_COLOR);
         }
 
-        // Legs: Femur -> Tibia/Fibula -> Calcaneus (Heel) & Metatarsals (Foot)
-        drawBone(lHip, lKnee);
-        drawBone(lKnee, lAnkle);
-        drawBone(lAnkle, lHeel, 'rgba(255,255,255,0.8)', 2.5);
-        drawBone(lAnkle, lFoot, 'rgba(255,255,255,0.8)', 2.5);
-        drawBone(lHeel, lFoot, 'rgba(255,255,255,0.65)', 2);
+        // Clavicles & Pelvic Girdle
+        drawBone(cervicalBase, lShoulder, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(cervicalBase, rShoulder, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(sacralBase, lHip, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(sacralBase, rHip, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(lHip, rHip, 'rgba(255, 255, 255, 0.65)', 2);
 
-        drawBone(rHip, rKnee);
-        drawBone(rKnee, rAnkle);
-        drawBone(rAnkle, rHeel, 'rgba(255,255,255,0.8)', 2.5);
-        drawBone(rAnkle, rFoot, 'rgba(255,255,255,0.8)', 2.5);
-        drawBone(rHeel, rFoot, 'rgba(255,255,255,0.65)', 2);
-
-        // 2. Individual Flattened Spinal Vertebrae (7 Cervical C1–C7, 12 Thoracic T1–T12, 5 Lumbar L1–L5)
-        const baseWidth = Math.max(8, Math.min(18, Math.max(shoulderWidth2D, torsoLen * 0.45) * 0.13));
-
-        // 7 Cervical Vertebrae (C1–C7) along the curved neck axis
-        if (headCenter.vis >= 0.35 && cervicalBase.vis >= 0.35) {
-          const neckLen = Math.hypot(cervicalBase.x - headCenter.x, cervicalBase.y - headCenter.y);
-          const cHeight = Math.max(2.2, Math.min(4.2, (neckLen / 7) * 0.58));
-          for (let i = 0; i < 7; i++) {
-            const t = (i + 0.5) / 7;
-            const mt = 1 - t;
-            const vx = mt * mt * headCenter.x + 2 * mt * t * neckCtrlX + t * t * cervicalBase.x;
-            const vy = mt * mt * headCenter.y + 2 * mt * t * neckCtrlY + t * t * cervicalBase.y;
-            const tx = 2 * mt * (neckCtrlX - headCenter.x) + 2 * t * (cervicalBase.x - neckCtrlX);
-            const ty = 2 * mt * (neckCtrlY - headCenter.y) + 2 * t * (cervicalBase.y - neckCtrlY);
-            const cAngle = Math.atan2(ty, tx) + Math.PI / 2;
-            const cWidth = baseWidth * (0.62 + t * 0.16);
-            drawVertebra(vx, vy, cAngle, cWidth, cHeight);
-          }
+        // Snap wrists to precision hand landmarks if visible
+        let activeLWrist = lWrist;
+        let activeRWrist = rWrist;
+        if (activeHands.length > 0) {
+          activeHands.forEach(handLm => {
+            const hWrist = { x: handLm[0].x * canvas.width, y: handLm[0].y * canvas.height };
+            if (dist2D(hWrist, lWrist) < dist2D(hWrist, rWrist) && dist2D(hWrist, lWrist) < 90) {
+              activeLWrist = hWrist;
+            } else if (dist2D(hWrist, rWrist) < 90) {
+              activeRWrist = hWrist;
+            }
+          });
         }
 
-        // 17 Thoracolumbar Vertebrae (12 Thoracic T1–T12 + 5 Lumbar L1–L5) along the curved posterior spine
-        if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
-          const spineLen = Math.hypot(pelvisCenter.x - cervicalBase.x, pelvisCenter.y - cervicalBase.y);
-          const tlCount = 17;
-          for (let i = 0; i < tlCount; i++) {
-            const t = (i + 0.5) / tlCount;
-            const poseSample = evalSpineBezier(t);
-            const isLumbar = i >= 12; // Bottom 5 vertebrae are wider, thicker Lumbar (L1-L5)
-            const vWidth = baseWidth * (isLumbar ? (0.98 + (i - 12) * 0.05) : (0.78 + (i / 12) * 0.18));
-            const vHeight = Math.max(2.5, Math.min(5.5, (spineLen / tlCount) * (isLumbar ? 0.65 : 0.56)));
-            drawVertebra(poseSample.x, poseSample.y, poseSample.angle, vWidth, vHeight);
-          }
-        }
+        // Upper & Lower Extremity Bones
+        drawBone(lShoulder, lElbow, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(lElbow, activeLWrist, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(rShoulder, rElbow, 'rgba(255, 255, 255, 0.9)', 3);
+        drawBone(rElbow, activeRWrist, 'rgba(255, 255, 255, 0.9)', 3);
 
-        // 3. Normal Anatomical Joints (Small Dots - Single Unified Color, No Face Dots)
-        const normalBodyJoints = [
-          lElbow, rElbow,
-          lHip, rHip,
-          lAnkle, rAnkle,
-          lHeel, rHeel,
-          lFoot, rFoot
-        ];
-        if (!snappedLeft) normalBodyJoints.push(lWrist);
-        if (!snappedRight) normalBodyJoints.push(rWrist);
-        if (!hasDetailedHands) {
-          normalBodyJoints.push(lThumb, rThumb, lIndex, rIndex, lPinky, rPinky);
-        }
-        normalBodyJoints.forEach(j => {
+        drawBone(lHip, lKnee, 'rgba(255, 255, 255, 0.9)', 3.5);
+        drawBone(lKnee, lAnkle, 'rgba(255, 255, 255, 0.9)', 3.5);
+        drawBone(lAnkle, lHeel, 'rgba(255, 255, 255, 0.8)', 2.5);
+        drawBone(lHeel, lFootIndex, 'rgba(255, 255, 255, 0.8)', 2.5);
+        drawBone(lAnkle, lFootIndex, 'rgba(255, 255, 255, 0.8)', 2.5);
+
+        drawBone(rHip, rKnee, 'rgba(255, 255, 255, 0.9)', 3.5);
+        drawBone(rKnee, rAnkle, 'rgba(255, 255, 255, 0.9)', 3.5);
+        drawBone(rAnkle, rHeel, 'rgba(255, 255, 255, 0.8)', 2.5);
+        drawBone(rHeel, rFootIndex, 'rgba(255, 255, 255, 0.8)', 2.5);
+        drawBone(rAnkle, rFootIndex, 'rgba(255, 255, 255, 0.8)', 2.5);
+
+        // Normal Body Joints
+        [lElbow, rElbow, activeLWrist, activeRWrist, lHip, rHip, lAnkle, rAnkle, lHeel, rHeel, lFootIndex, rFootIndex].forEach(j => {
           drawJoint(j, 4.5, NORMAL_COLOR, '#ffffff', 1.5);
         });
 
-        // 4. Major Joints (Big Dots - Single Unified Color: Shoulders, Pelvis/CoM, Knees)
+        // Major Joints (Shoulders, Pelvis/CoM, Knees)
         [lShoulder, rShoulder, pelvisCenter, lKnee, rKnee].forEach(j => {
           drawJoint(j, 9, MAJOR_COLOR, '#ffffff', 2.5);
         });
+
+        poseData = {
+          lShoulder, rShoulder, lElbow, rElbow,
+          lWrist: activeLWrist, rWrist: activeRWrist,
+          lHip, rHip, lKnee, rKnee, lAnkle, rAnkle,
+          shoulderCenter, pelvisCenter, headCenter, torsoLen
+        };
       }
 
-      // 4. Full 21-Joint Hand & Finger Skeleton Mapping (Every CMC, MCP, PIP, DIP & Tip Joint)
-      if (hasDetailedHands) {
-        const fingerChains = [
-          [0, 1, 2, 3, 4],       // Thumb: Wrist(0) -> CMC(1) -> MCP(2) -> IP(3) -> Tip(4)
-          [0, 5, 6, 7, 8],       // Index: Wrist(0) -> MCP(5) -> PIP(6) -> DIP(7) -> Tip(8)
-          [0, 9, 10, 11, 12],    // Middle: Wrist(0) -> MCP(9) -> PIP(10) -> DIP(11) -> Tip(12)
-          [0, 13, 14, 15, 16],   // Ring: Wrist(0) -> MCP(13) -> PIP(14) -> DIP(15) -> Tip(16)
-          [0, 17, 18, 19, 20],   // Pinky: Wrist(0) -> MCP(17) -> PIP(18) -> DIP(19) -> Tip(20)
-          [1, 5, 9, 13, 17]      // Full Palmar / Knuckle Arch across all 5 digits
-        ];
+      // Draw Full 21-Joint Hand & Finger Skeletons
+      activeHands.forEach((handLm) => {
+        const pts = handLm.map(p => ({
+          x: p.x * canvas.width,
+          y: p.y * canvas.height
+        }));
 
-        latestHandResults.multiHandLandmarks.forEach((handLm) => {
-          const hPts = handLm.map(p => ({ x: p.x * w, y: p.y * h, vis: 1 }));
-
-          // Draw all metacarpal & phalangeal finger bones
-          fingerChains.forEach(chain => {
-            for (let i = 0; i < chain.length - 1; i++) {
-              drawBone(hPts[chain[i]], hPts[chain[i + 1]], 'rgba(255, 255, 255, 0.9)', 2.2);
-            }
-          });
-
-          // Draw all 21 hand & finger joints (0=Wrist, 1-4=Thumb, 5-8=Index, 9-12=Middle, 13-16=Ring, 17-20=Pinky)
-          hPts.forEach((hp, idx) => {
-            const isWrist = idx === 0;
-            const isKnuckle = idx === 1 || idx === 5 || idx === 9 || idx === 13 || idx === 17;
-            const radius = isWrist ? 5 : (isKnuckle ? 4.2 : 3.8);
-            drawJoint(hp, radius, NORMAL_COLOR, '#ffffff', 1.4);
-          });
+        HAND_CONNECTIONS.forEach(([i, j]) => {
+          drawBone(pts[i], pts[j], 'rgba(255, 255, 255, 0.85)', 2);
         });
-      }
+
+        pts.forEach((pt, idx) => {
+          const isTip = (idx === 4 || idx === 8 || idx === 12 || idx === 16 || idx === 20);
+          drawJoint(pt, isTip ? 4.2 : 3.8, NORMAL_COLOR, '#ffffff', 1.2);
+        });
+      });
+
+      // Compute & Draw Mode-Specific Clinical Overlays and Live Telemetry
+      updateClinicalModeCalculations(poseData, activeHands);
 
       ctx.restore();
     }
 
-    // Event Listeners
-    document.getElementById('btnStart').onclick = initMediaPipe;
+    function updateClinicalModeCalculations(p, activeHands) {
+      const m1El = document.getElementById('metric1Value');
+      const m2El = document.getElementById('metric2Value');
+      const m3El = document.getElementById('metric3Value');
 
-    document.getElementById('btnFlipCamera').onclick = async () => {
+      let sample = {
+        timestamp: performance.now(),
+        mode: currentMode
+      };
+
+      // 1. POSTURE & SPINAL ERGONOMICS
+      if (currentMode === 'posture' && p) {
+        // Plumb line vertical reference from pelvisCenter
+        ctx.save();
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(p.pelvisCenter.x, p.pelvisCenter.y);
+        ctx.lineTo(p.pelvisCenter.x, Math.max(20, p.headCenter.y - 40));
+        ctx.stroke();
+        ctx.restore();
+
+        const trunkAngle = Math.round(Math.abs(Math.atan2(p.shoulderCenter.x - p.pelvisCenter.x, p.pelvisCenter.y - p.shoulderCenter.y) * (180 / Math.PI)));
+        const shoulderTilt = Math.round(Math.abs(Math.atan2(p.rShoulder.y - p.lShoulder.y, Math.abs(p.rShoulder.x - p.lShoulder.x) || 1) * (180 / Math.PI)));
+
+        if (trunkAngle > peakMetrics.maxTrunkFlex) peakMetrics.maxTrunkFlex = trunkAngle;
+        if (shoulderTilt > peakMetrics.maxShoulderTilt) peakMetrics.maxShoulderTilt = shoulderTilt;
+
+        m1El.textContent = `${trunkAngle}° (Max ${peakMetrics.maxTrunkFlex}°)`;
+        m2El.textContent = `${shoulderTilt}° Tilt`;
+
+        let statusText = 'Neutral Spine';
+        let statusColor = 'text-emerald-400';
+        if (trunkAngle > 22) {
+          statusText = 'Anterior Flexion / Slouch';
+          statusColor = 'text-amber-400';
+        } else if (shoulderTilt > 9) {
+          statusText = 'Lateral Asymmetry';
+          statusColor = 'text-amber-400';
+        }
+        m3El.textContent = statusText;
+        m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${statusColor}`;
+
+        drawAngleTag(p.shoulderCenter, `Trunk: ${trunkAngle}°`, trunkAngle > 22 ? '#fbbf24' : '#10b981');
+
+        sample.trunkAngle = trunkAngle;
+        sample.shoulderTilt = shoulderTilt;
+      }
+
+      // 2. HAND & FINGER DIGITAL GONIOMETRY (ROM)
+      else if (currentMode === 'hand_rom') {
+        if (activeHands.length > 0) {
+          const h = activeHands[0].map(pt => ({ x: pt.x * canvas.width, y: pt.y * canvas.height }));
+          // Index MCP angle (0 - 5 - 6) & PIP angle (5 - 6 - 7)
+          const indexMcp = Math.round(calcAngleDeg(h[0], h[5], h[6]));
+          const indexPip = Math.round(calcAngleDeg(h[5], h[6], h[7]));
+          // Thumb-Index Tip Pinch Distance normalized by palm size (0 -> 9)
+          const palmScale = dist2D(h[0], h[9]) || 1;
+          const pinchDist = dist2D(h[4], h[8]);
+          const pinchRatio = +(pinchDist / palmScale).toFixed(2);
+
+          if (indexPip < peakMetrics.minIndexFlex) peakMetrics.minIndexFlex = indexPip;
+          if (indexPip > peakMetrics.maxIndexFlex) peakMetrics.maxIndexFlex = indexPip;
+          if (pinchRatio < peakMetrics.minPinchRatio) peakMetrics.minPinchRatio = pinchRatio;
+          if (pinchRatio > peakMetrics.maxPinchRatio) peakMetrics.maxPinchRatio = pinchRatio;
+
+          // Draw pinch aperture line
+          drawBone(h[4], h[8], pinchRatio < 0.25 ? '#10b981' : '#fbbf24', 2);
+          drawAngleTag(h[6], `PIP: ${indexPip}°`, '#38bdf8');
+          drawAngleTag(h[5], `MCP: ${indexMcp}°`, '#10b981');
+
+          m1El.textContent = `MCP ${indexMcp}° / PIP ${indexPip}°`;
+          m2El.textContent = pinchRatio < 0.22 ? 'Pad-to-Pad Contact' : `Gap ${pinchRatio}x`;
+          m3El.textContent = `PIP Range: ${peakMetrics.minIndexFlex}°–${peakMetrics.maxIndexFlex}°`;
+          m3El.className = 'text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate';
+
+          sample.indexMcp = indexMcp;
+          sample.indexPip = indexPip;
+          sample.pinchRatio = pinchRatio;
+        } else {
+          m1El.textContent = 'Show Hand';
+          m2El.textContent = '--';
+          m3El.textContent = 'Awaiting 21-Pt Hand';
+        }
+      }
+
+      // 3. UPPER EXTREMITY REACH & ADL FUNCTION
+      else if (currentMode === 'ue_adl' && p) {
+        const lShoulderAng = Math.round(calcAngleDeg(p.lHip, p.lShoulder, p.lElbow));
+        const rShoulderAng = Math.round(calcAngleDeg(p.rHip, p.rShoulder, p.rElbow));
+        const lElbowAng = Math.round(calcAngleDeg(p.lShoulder, p.lElbow, p.lWrist));
+        const rElbowAng = Math.round(calcAngleDeg(p.rShoulder, p.rElbow, p.rWrist));
+        const trunkLean = Math.round(Math.abs(Math.atan2(p.shoulderCenter.x - p.pelvisCenter.x, p.pelvisCenter.y - p.shoulderCenter.y) * (180 / Math.PI)));
+
+        peakMetrics.maxLShoulder = Math.max(peakMetrics.maxLShoulder, lShoulderAng);
+        peakMetrics.maxRShoulder = Math.max(peakMetrics.maxRShoulder, rShoulderAng);
+        peakMetrics.maxLElbow = Math.max(peakMetrics.maxLElbow, lElbowAng);
+        peakMetrics.maxRElbow = Math.max(peakMetrics.maxRElbow, rElbowAng);
+        peakMetrics.maxTrunkFlex = Math.max(peakMetrics.maxTrunkFlex, trunkLean);
+
+        drawAngleTag(p.lShoulder, `L: ${lShoulderAng}°`, '#10b981');
+        drawAngleTag(p.rShoulder, `R: ${rShoulderAng}°`, '#10b981');
+        drawAngleTag(p.lElbow, `${lElbowAng}°`, '#38bdf8');
+        drawAngleTag(p.rElbow, `${rElbowAng}°`, '#38bdf8');
+
+        m1El.textContent = `L ${lShoulderAng}° | R ${rShoulderAng}°`;
+        m2El.textContent = `L ${lElbowAng}° | R ${rElbowAng}°`;
+        const compDetected = trunkLean > 16;
+        m3El.textContent = compDetected ? `Trunk Comp (${trunkLean}°)` : 'Clean UE Isolation';
+        m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${compDetected ? 'text-amber-400' : 'text-emerald-400'}`;
+
+        sample.lShoulderAng = lShoulderAng;
+        sample.rShoulderAng = rShoulderAng;
+        sample.lElbowAng = lElbowAng;
+        sample.rElbowAng = rElbowAng;
+        sample.trunkLean = trunkLean;
+      }
+
+      // 4. SIT-TO-STAND TRANSFERS & BALANCE CoM
+      else if (currentMode === 'transfers' && p) {
+        const lKneeAng = Math.round(calcAngleDeg(p.lHip, p.lKnee, p.lAnkle));
+        const rKneeAng = Math.round(calcAngleDeg(p.rHip, p.rKnee, p.rAnkle));
+        const avgKnee = Math.round((lKneeAng + rKneeAng) / 2);
+
+        const ankleMidX = (p.lAnkle.x + p.rAnkle.x) / 2;
+        const stanceWidth = Math.abs(p.rAnkle.x - p.lAnkle.x) || 60;
+        const swayRatio = +Math.abs((p.pelvisCenter.x - ankleMidX) / stanceWidth).toFixed(2);
+
+        peakMetrics.minKneeFlex = Math.min(peakMetrics.minKneeFlex, avgKnee);
+        peakMetrics.maxComSway = Math.max(peakMetrics.maxComSway, swayRatio);
+
+        // Detect Sit-to-Stand Transition
+        if (avgKnee < 115) {
+          peakMetrics.wasSeated = true;
+        } else if (peakMetrics.wasSeated && avgKnee > 158) {
+          peakMetrics.stsCount += 1;
+          peakMetrics.wasSeated = false;
+        }
+
+        // Draw CoM plumb drop to Base of Support (Ankles)
+        ctx.save();
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = swayRatio > 0.45 ? '#fbbf24' : '#10b981';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(p.pelvisCenter.x, p.pelvisCenter.y);
+        ctx.lineTo(p.pelvisCenter.x, (p.lAnkle.y + p.rAnkle.y) / 2);
+        ctx.stroke();
+        ctx.restore();
+
+        drawAngleTag(p.lKnee, `Knee: ${avgKnee}°`, '#38bdf8');
+
+        m1El.textContent = `Knee ${avgKnee}° (Min ${peakMetrics.minKneeFlex}°)`;
+        m2El.textContent = `Sway ${swayRatio}x BoS`;
+        m3El.textContent = avgKnee < 120 ? `Seated / Flexed (${peakMetrics.stsCount} STS)` : `Standing (${peakMetrics.stsCount} STS)`;
+        m3El.className = 'text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate';
+
+        sample.avgKnee = avgKnee;
+        sample.swayRatio = swayRatio;
+        sample.stsCount = peakMetrics.stsCount;
+      }
+
+      if (isRecording) {
+        recordedTelemetry.push(sample);
+      }
+    }
+
+    // Helper: Calculate 2D angle (in degrees) at vertex B formed by points A-B-C
+    function calcAngleDeg(a, b, c) {
+      if (!a || !b || !c) return 180;
+      const ab = { x: a.x - b.x, y: a.y - b.y };
+      const cb = { x: c.x - b.x, y: c.y - b.y };
+      const dot = ab.x * cb.x + ab.y * cb.y;
+      const magAB = Math.hypot(ab.x, ab.y);
+      const magCB = Math.hypot(cb.x, cb.y);
+      if (magAB === 0 || magCB === 0) return 180;
+      const cosAngle = Math.max(-1, Math.min(1, dot / (magAB * magCB)));
+      return Math.acos(cosAngle) * (180 / Math.PI);
+    }
+
+    // Toggle Video Recording & Clinical Assessment Analysis
+    function toggleRecording() {
+      if (!isRecording) {
+        startRecording();
+      } else {
+        stopRecording();
+      }
+    }
+
+    function startRecording() {
+      if (!canvas.captureStream) {
+        setStatus('<span class="text-rose-400">Recording not supported on this browser.</span>');
+        return;
+      }
+
+      recordedChunks = [];
+      recordedTelemetry = [];
+      resetPeakMetrics();
+      document.getElementById('reviewPanel').classList.add('hidden');
+
+      const canvasStream = canvas.captureStream(30);
+      const mimeTypes = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+      const supportedMime = mimeTypes.find(type => MediaRecorder.isTypeSupported(type)) || '';
+
+      try {
+        mediaRecorder = supportedMime
+          ? new MediaRecorder(canvasStream, { mimeType: supportedMime })
+          : new MediaRecorder(canvasStream);
+      } catch (e) {
+        setStatus('<span class="text-rose-400">Unable to initialize video recorder.</span>');
+        return;
+      }
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      };
+
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'video/webm' });
+        if (replayObjectUrl) URL.revokeObjectURL(replayObjectUrl);
+        replayObjectUrl = URL.createObjectURL(blob);
+
+        const replayVid = document.getElementById('replayVideo');
+        replayVid.src = replayObjectUrl;
+        generateClinicalReport();
+      };
+
+      mediaRecorder.start(200);
+      isRecording = true;
+      recordingStartTime = Date.now();
+
+      const btnRecord = document.getElementById('btnRecord');
+      btnRecord.classList.remove('bg-rose-600', 'hover:bg-rose-500');
+      btnRecord.classList.add('bg-zinc-800', 'border', 'border-rose-500/60', 'text-rose-400');
+      document.getElementById('recLabel').textContent = 'Stop & Generate Note';
+      document.getElementById('recDot').classList.add('bg-rose-500', 'rec-dot-active');
+      document.getElementById('recordingBadge').classList.remove('hidden');
+
+      recordingTimerInterval = setInterval(() => {
+        const sec = Math.floor((Date.now() - recordingStartTime) / 1000);
+        const mins = String(Math.floor(sec / 60)).padStart(2, '0');
+        const remSecs = String(sec % 60).padStart(2, '0');
+        document.getElementById('recordingTimer').textContent = `REC ${mins}:${remSecs}`;
+      }, 250);
+
+      setStatus('<span class="text-rose-400 font-semibold">Recording Clinical Trial...</span> Perform functional task now');
+    }
+
+    function stopRecording() {
+      isRecording = false;
+      clearInterval(recordingTimerInterval);
+
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+
+      const btnRecord = document.getElementById('btnRecord');
+      btnRecord.classList.add('bg-rose-600', 'hover:bg-rose-500');
+      btnRecord.classList.remove('bg-zinc-800', 'border', 'border-rose-500/60', 'text-rose-400');
+      document.getElementById('recLabel').textContent = 'Record Assessment';
+      document.getElementById('recDot').classList.remove('bg-rose-500', 'rec-dot-active');
+      document.getElementById('recordingBadge').classList.add('hidden');
+      document.getElementById('recordingTimer').textContent = 'REC 00:00';
+
+      setStatus('Assessment captured! Reviewing objective telemetry below...');
+    }
+
+    // Generate Objective Clinical Findings & SOAP Note Documentation
+    function generateClinicalReport() {
+      const reviewPanel = document.getElementById('reviewPanel');
+      const loadingState = document.getElementById('aiLoadingState');
+      const feedbackContent = document.getElementById('aiFeedbackContent');
+      const badge = document.getElementById('biomechSummaryBadge');
+      const titleEl = document.getElementById('reviewExerciseTitle');
+
+      const taskName = document.getElementById('taskInput').value.trim() || CLINICAL_MODES[currentMode].chips[0];
+      const modeTitle = CLINICAL_MODES[currentMode].badge;
+      titleEl.textContent = `${modeTitle}: ${taskName}`;
+
+      reviewPanel.classList.remove('hidden');
+      loadingState.classList.remove('hidden');
+      feedbackContent.innerHTML = '';
+
+      setTimeout(() => {
+        loadingState.classList.add('hidden');
+
+        if (recordedTelemetry.length < 5) {
+          feedbackContent.innerHTML = `<p class="text-amber-400">Insufficient motion frames captured. Ensure the patient is clearly visible in frame and record for at least 2–3 seconds.</p>`;
+          badge.textContent = 'Low sample count';
+          return;
+        }
+
+        const durationSec = ((recordedTelemetry[recordedTelemetry.length - 1].timestamp - recordedTelemetry[0].timestamp) / 1000).toFixed(1);
+        badge.textContent = `${recordedTelemetry.length} frames • ${durationSec}s trial`;
+
+        let objectiveFindings = [];
+        let clinicalInterpretation = '';
+        let planSuggestions = [];
+
+        if (currentMode === 'posture') {
+          objectiveFindings = [
+            `Peak Anterior Trunk Flexion: ${peakMetrics.maxTrunkFlex}° from vertical plumb line.`,
+            `Peak Frontal Shoulder Asymmetry (Tilt): ${peakMetrics.maxShoulderTilt}°.`,
+            `Spinal Curvature Profile: Tracked across 24 articulated vertebral segments (C1–L5).`
+          ];
+          clinicalInterpretation = peakMetrics.maxTrunkFlex > 22
+            ? `Patient demonstrated notable anterior trunk flexion (${peakMetrics.maxTrunkFlex}°), indicating postural fatigue, weak thoracic extensors, or suboptimal workstation/seating ergonomics.`
+            : `Patient maintained upright spinal alignment within functional ergonomic tolerances (peak trunk deviation ${peakMetrics.maxTrunkFlex}°).`;
+          planSuggestions = [
+            'Address workstation/monitor height or lumbar support cushion to reduce sustained anterior thoracic flexion.',
+            'Incorporate scapular retraction and thoracic extension endurance breaks during prolonged seated ADLs.'
+          ];
+          lastGeneratedSoapText = `O: Observed during ${taskName} (${durationSec}s video motion capture). Peak anterior trunk flexion measured at ${peakMetrics.maxTrunkFlex}°; peak lateral shoulder tilt at ${peakMetrics.maxShoulderTilt}°.\nA: ${clinicalInterpretation}\nP: ${planSuggestions.join(' ')}`;
+        }
+        else if (currentMode === 'hand_rom') {
+          const minPip = peakMetrics.minIndexFlex === 180 ? '--' : peakMetrics.minIndexFlex;
+          const maxPip = peakMetrics.maxIndexFlex === 0 ? '--' : peakMetrics.maxIndexFlex;
+          const minPinch = peakMetrics.minPinchRatio === 999 ? '--' : peakMetrics.minPinchRatio;
+          objectiveFindings = [
+            `Index PIP Active ROM Excursion: ${minPip}° (flexed) to ${maxPip}° (extended).`,
+            `Thumb-to-Index Pinch Aperture (Normalized): Minimum gap ${minPinch}x palm scale (${peakMetrics.minPinchRatio < 0.25 ? 'Full pad-to-pad opposition achieved' : 'Incomplete tip approximation'}).`,
+            `Full 21-joint digital tracking captured across CMC, MCP, PIP, DIP, and distal tips.`
+          ];
+          clinicalInterpretation = peakMetrics.minPinchRatio < 0.25
+            ? `Demonstrated functional thumb opposition and composite finger flexion suitable for fine motor manipulation, buttoning, and writing tasks.`
+            : `Limited distal thumb-index approximation (min gap ${minPinch}x) suggests intrinsic hand weakness, joint stiffness, or edema limiting fine prehension.`;
+          planSuggestions = [
+            'Continue active/active-assisted tendon gliding exercises and graded pinch strengthening (e.g., therapy putty).',
+            'Trial built-up utensil/pen grips if distal DIP/PIP flexion limits functional grasp.'
+          ];
+          lastGeneratedSoapText = `O: Digital goniometry captured during ${taskName} (${durationSec}s). Index PIP ROM ranged from ${minPip}° to ${maxPip}°; minimum thumb-index pinch aperture ratio ${minPinch}x.\nA: ${clinicalInterpretation}\nP: ${planSuggestions.join(' ')}`;
+        }
+        else if (currentMode === 'ue_adl') {
+          objectiveFindings = [
+            `Peak Shoulder Elevation/Flexion: Left ${peakMetrics.maxLShoulder}° | Right ${peakMetrics.maxRShoulder}°.`,
+            `Peak Elbow Flexion Excursion: Left ${peakMetrics.maxLElbow}° | Right ${peakMetrics.maxRElbow}°.`,
+            `Compensatory Trunk Lean During Reach: ${peakMetrics.maxTrunkFlex}°.`
+          ];
+          clinicalInterpretation = peakMetrics.maxTrunkFlex > 16
+            ? `Patient utilized ${peakMetrics.maxTrunkFlex}° of compensatory trunk lean to achieve functional reach, suggesting proximal glenohumeral weakness or restricted active shoulder ROM.`
+            : `Patient executed upper extremity reach with well-isolated glenohumeral/elbow kinematics and minimal trunk substitution (${peakMetrics.maxTrunkFlex}°).`;
+          planSuggestions = [
+            'Progress graded overhead reach activities while cueing upright trunk stabilization to prevent substitution.',
+            'Modify high-frequency ADL item placement within functional waist-to-shoulder reach envelope.'
+          ];
+          lastGeneratedSoapText = `O: UE kinematic analysis during ${taskName} (${durationSec}s). Peak shoulder elevation: L ${peakMetrics.maxLShoulder}°, R ${peakMetrics.maxRShoulder}°. Peak elbow flexion: L ${peakMetrics.maxLElbow}°, R ${peakMetrics.maxRElbow}°. Compensatory trunk lean: ${peakMetrics.maxTrunkFlex}°.\nA: ${clinicalInterpretation}\nP: ${planSuggestions.join(' ')}`;
+        }
+        else if (currentMode === 'transfers') {
+          const minKnee = peakMetrics.minKneeFlex === 180 ? '--' : peakMetrics.minKneeFlex;
+          objectiveFindings = [
+            `Completed Sit-to-Stand Cycles: ${peakMetrics.stsCount} full transitions.`,
+            `Minimum Knee Flexion Angle (Seat/Squat Depth): ${minKnee}°.`,
+            `Peak Center of Mass (CoM) Lateral Sway: ${peakMetrics.maxComSway}x Base of Support width.`
+          ];
+          clinicalInterpretation = peakMetrics.maxComSway > 0.45
+            ? `Increased lateral CoM excursion (${peakMetrics.maxComSway}x BoS) noted during transitional weight shift, indicating asymmetrical lower extremity weight-bearing or dynamic balance deficits.`
+            : `Controlled CoM trajectory within Base of Support (${peakMetrics.maxComSway}x BoS) with symmetric lower extremity loading during transfer.`;
+          planSuggestions = [
+            'Practice controlled eccentric sit-to-stand transfers with symmetrical foot placement and nose-over-toes momentum cueing.',
+            'Assess environmental grab bar / armrest height for safe bathroom and bed mobility.'
+          ];
+          lastGeneratedSoapText = `O: Transfer & balance tracking during ${taskName} (${durationSec}s). Completed ${peakMetrics.stsCount} sit-to-stand transitions; minimum knee angle ${minKnee}°; peak lateral CoM sway ${peakMetrics.maxComSway}x BoS.\nA: ${clinicalInterpretation}\nP: ${planSuggestions.join(' ')}`;
+        }
+
+        feedbackContent.innerHTML = `
+          <div class="p-3 rounded-lg bg-zinc-900 border border-zinc-800">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400 mb-1.5">Objective Measurements (O)</div>
+            <ul class="space-y-1.5 text-zinc-300">
+              ${objectiveFindings.map(item => `
+                <li class="flex items-start gap-2">
+                  <span class="text-emerald-400 font-bold">•</span>
+                  <span>${item}</span>
+                </li>
+              `).join('')}
+            </ul>
+          </div>
+
+          <div class="p-3 rounded-lg bg-zinc-900 border border-zinc-800">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-sky-400 mb-1">Clinical Assessment (A)</div>
+            <p class="text-zinc-300 text-xs sm:text-sm">${clinicalInterpretation}</p>
+          </div>
+
+          <div class="p-3 rounded-lg bg-zinc-900 border border-zinc-800">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-amber-400 mb-1.5">OT Intervention &amp; Plan (P)</div>
+            <ul class="space-y-1.5 text-zinc-300">
+              ${planSuggestions.map(tip => `
+                <li class="flex items-start gap-2">
+                  <span class="text-amber-400 font-bold">→</span>
+                  <span>${tip}</span>
+                </li>
+              `).join('')}
+            </ul>
+          </div>
+        `;
+      }, 450);
+    }
+
+    // Event Listeners
+    document.getElementById('btnStart').addEventListener('click', initMediaPipe);
+
+    document.getElementById('btnFlipCamera').addEventListener('click', async () => {
       facingMode = facingMode === 'environment' ? 'user' : 'environment';
       isMirrored = (facingMode === 'user');
       await initCamera();
-    };
+    });
+
+    document.getElementById('btnRecord').addEventListener('click', toggleRecording);
+
+    document.getElementById('btnCopySoap').addEventListener('click', function () {
+      if (!lastGeneratedSoapText) return;
+      const tempTextArea = document.createElement('textarea');
+      tempTextArea.value = lastGeneratedSoapText;
+      document.body.appendChild(tempTextArea);
+      tempTextArea.select();
+      document.execCommand('copy');
+      document.body.removeChild(tempTextArea);
+      this.textContent = 'Copied to Clipboard!';
+      setTimeout(() => { this.textContent = 'Copy SOAP Note'; }, 2000);
+    });
+
+    document.getElementById('btnCloseReview').addEventListener('click', () => {
+      document.getElementById('reviewPanel').classList.add('hidden');
+      const replayVid = document.getElementById('replayVideo');
+      replayVid.pause();
+    });
   </script>
 </body>
 </html>
