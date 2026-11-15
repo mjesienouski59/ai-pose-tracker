@@ -68,11 +68,15 @@
 
   <!-- MediaPipe Dependencies -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
 
   <script>
     // AI Tracker State
     let pose = null;
+    let hands = null;
+    let latestPoseResults = null;
+    let latestHandResults = null;
     let stream = null;
     let isMirrored = false;
     let facingMode = 'environment';
@@ -92,7 +96,7 @@
     }
 
     async function initMediaPipe() {
-      setStatus('Loading MediaPipe AI Pose Engine...');
+      setStatus('Loading MediaPipe Pose & Hand Engines...');
       document.getElementById('btnStart').disabled = true;
       document.getElementById('btnStart').textContent = 'Loading...';
 
@@ -108,7 +112,26 @@
         minTrackingConfidence: 0.5
       });
 
-      pose.onResults(onResults);
+      pose.onResults((results) => {
+        latestPoseResults = results;
+        renderFrame();
+      });
+
+      hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+      });
+
+      hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      });
+
+      hands.onResults((results) => {
+        latestHandResults = results;
+      });
+
       await initCamera();
     }
 
@@ -140,7 +163,7 @@
           document.getElementById('liveDot').className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse';
 
           startProcessing();
-          setStatus('<span class="text-emerald-400 font-semibold">AI Tracker Active</span> — Tracking 33 body landmarks in real time');
+          setStatus('<span class="text-emerald-400 font-semibold">AI Tracker Active</span> — Full skeletal & 42-joint hand tracking');
         };
 
         document.getElementById('btnStart').style.display = 'none';
@@ -157,16 +180,22 @@
       const frameLoop = async () => {
         if (videoEl.paused || videoEl.ended) return;
         try {
-          await pose.send({ image: videoEl });
+          await Promise.all([
+            pose.send({ image: videoEl }),
+            hands.send({ image: videoEl })
+          ]);
         } catch (err) {
-          console.error('Pose frame error:', err);
+          console.error('Tracking frame error:', err);
         }
         requestAnimationFrame(frameLoop);
       };
       frameLoop();
     }
 
-    function onResults(results) {
+    function renderFrame() {
+      const results = latestPoseResults;
+      if (!results) return;
+
       ctx.save();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -177,12 +206,44 @@
 
       ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
 
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // Two-Color Joint Palette:
+      // Major Joints (Big Dots) = Vibrant Emerald (#10b981)
+      // Normal Joints (Small Dots) = Electric Sky Blue (#38bdf8)
+      const MAJOR_COLOR = '#10b981';
+      const NORMAL_COLOR = '#38bdf8';
+
+      const drawBone = (p1, p2, color = 'rgba(255, 255, 255, 0.85)', width = 3) => {
+        if (p1.vis < 0.35 || p2.vis < 0.35) return;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      };
+
+      const drawJoint = (p, radius, fill, stroke = '#ffffff', strokeW = 2) => {
+        if (p.vis < 0.35) return;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (strokeW > 0) {
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = strokeW;
+          ctx.stroke();
+        }
+      };
+
+      const hasDetailedHands = latestHandResults && latestHandResults.multiHandLandmarks && latestHandResults.multiHandLandmarks.length > 0;
+
       if (results.poseLandmarks) {
         const lm = results.poseLandmarks;
-        const w = canvas.width;
-        const h = canvas.height;
 
-        // Helper to convert normalized landmark to pixel coords
         const pt = (idx) => ({
           x: lm[idx].x * w,
           y: lm[idx].y * h,
@@ -195,34 +256,8 @@
           vis: Math.min(a.vis, b.vis)
         });
 
-        const drawBone = (p1, p2, color = 'rgba(255, 255, 255, 0.85)', width = 3) => {
-          if (p1.vis < 0.35 || p2.vis < 0.35) return;
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y);
-          ctx.lineTo(p2.x, p2.y);
-          ctx.strokeStyle = color;
-          ctx.lineWidth = width;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-        };
-
-        const drawJoint = (p, radius, fill, stroke = '#ffffff', strokeW = 2) => {
-          if (p.vis < 0.35) return;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-          ctx.fillStyle = fill;
-          ctx.fill();
-          if (strokeW > 0) {
-            ctx.strokeStyle = stroke;
-            ctx.lineWidth = strokeW;
-            ctx.stroke();
-          }
-        };
-
-        // Core anatomical landmarks
-        const nose = pt(0);
+        // Core anatomical landmarks (Facial dots excluded from rendering)
         const lEar = pt(7), rEar = pt(8);
-        const lMouth = pt(9), rMouth = pt(10);
         const lShoulder = pt(11), rShoulder = pt(12);
         const lElbow = pt(13), rElbow = pt(14);
         const lWrist = pt(15), rWrist = pt(16);
@@ -237,17 +272,15 @@
 
         // Derived anatomical skeletal landmarks (Skull base, Cervical C7, Thoracic/Lumbar Spine, Sacrum/Pelvis)
         const headCenter = mid(lEar, rEar);
-        const jawCenter = mid(lMouth, rMouth);
         const cervicalBase = mid(lShoulder, rShoulder); // C7 / Clavicle notch
         const pelvisCenter = mid(lHip, rHip);           // Sacrum / CoM
 
-        // Estimate spinal curvature using torso vector + forward/lateral lean from head/nose & hip tilt
+        // Estimate spinal curvature using torso vector + head/neck flexion
         const torsoDx = cervicalBase.x - pelvisCenter.x;
         const torsoDy = cervicalBase.y - pelvisCenter.y;
         const headShiftX = (headCenter.x - cervicalBase.x) * 0.35;
         const headShiftY = (headCenter.y - cervicalBase.y) * 0.15;
 
-        // Thoracic (T6) & Lumbar (L3) vertebral nodes that flex naturally when bending
         const thoracicMid = {
           x: pelvisCenter.x + torsoDx * 0.62 + headShiftX * 0.6,
           y: pelvisCenter.y + torsoDy * 0.62 + headShiftY * 0.5,
@@ -259,11 +292,9 @@
           vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
         };
 
-        // 1. Draw Internal Anatomical Bones (instead of outer box silhouette)
-        // Skull & Cervical Spine
-        drawBone(headCenter, nose, 'rgba(226, 232, 240, 0.7)', 2);
-        drawBone(headCenter, jawCenter, 'rgba(226, 232, 240, 0.7)', 2);
-        drawBone(headCenter, cervicalBase, '#38bdf8', 3.5);
+        // 1. Draw Internal Anatomical Bones
+        // Cervical Spine (Skull base to C7)
+        drawBone(headCenter, cervicalBase, 'rgba(255, 255, 255, 0.85)', 3);
 
         // Articulated Vertebral Column (C7 -> Thoracic -> Lumbar -> Sacrum)
         if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
@@ -271,34 +302,33 @@
           ctx.moveTo(cervicalBase.x, cervicalBase.y);
           ctx.quadraticCurveTo(thoracicMid.x, thoracicMid.y, lumbarMid.x, lumbarMid.y);
           ctx.quadraticCurveTo(lumbarMid.x, lumbarMid.y, pelvisCenter.x, pelvisCenter.y);
-          ctx.strokeStyle = '#34d399';
-          ctx.lineWidth = 4;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+          ctx.lineWidth = 3.5;
           ctx.lineCap = 'round';
           ctx.stroke();
         }
 
-        // Clavicles (Sternum/C7 to Left & Right Glenohumeral Shoulder Joints)
-        drawBone(cervicalBase, lShoulder, '#7dd3fc', 3);
-        drawBone(cervicalBase, rShoulder, '#7dd3fc', 3);
+        // Clavicles & Pelvic Girdle
+        drawBone(cervicalBase, lShoulder, 'rgba(255, 255, 255, 0.85)', 3);
+        drawBone(cervicalBase, rShoulder, 'rgba(255, 255, 255, 0.85)', 3);
+        drawBone(pelvisCenter, lHip, 'rgba(255, 255, 255, 0.85)', 3);
+        drawBone(pelvisCenter, rHip, 'rgba(255, 255, 255, 0.85)', 3);
 
-        // Pelvic Girdle (Sacrum to Left & Right Acetabulum Hip Joints)
-        drawBone(pelvisCenter, lHip, '#6ee7b7', 3.5);
-        drawBone(pelvisCenter, rHip, '#6ee7b7', 3.5);
-
-        // Arms: Humerus -> Radius/Ulna -> Metacarpals/Phalanges
+        // Arms: Humerus -> Radius/Ulna
         drawBone(lShoulder, lElbow);
         drawBone(lElbow, lWrist);
-        drawBone(lWrist, lThumb, 'rgba(255,255,255,0.75)', 2);
-        drawBone(lWrist, lIndex, 'rgba(255,255,255,0.75)', 2);
-        drawBone(lWrist, lPinky, 'rgba(255,255,255,0.75)', 2);
-        drawBone(lIndex, lPinky, 'rgba(255,255,255,0.5)', 1.5);
-
         drawBone(rShoulder, rElbow);
         drawBone(rElbow, rWrist);
-        drawBone(rWrist, rThumb, 'rgba(255,255,255,0.75)', 2);
-        drawBone(rWrist, rIndex, 'rgba(255,255,255,0.75)', 2);
-        drawBone(rWrist, rPinky, 'rgba(255,255,255,0.75)', 2);
-        drawBone(rIndex, rPinky, 'rgba(255,255,255,0.5)', 1.5);
+
+        // Fallback basic hand bones only when 21-joint MediaPipe Hands isn't locked on yet
+        if (!hasDetailedHands) {
+          drawBone(lWrist, lThumb, 'rgba(255,255,255,0.75)', 2);
+          drawBone(lWrist, lIndex, 'rgba(255,255,255,0.75)', 2);
+          drawBone(lWrist, lPinky, 'rgba(255,255,255,0.75)', 2);
+          drawBone(rWrist, rThumb, 'rgba(255,255,255,0.75)', 2);
+          drawBone(rWrist, rIndex, 'rgba(255,255,255,0.75)', 2);
+          drawBone(rWrist, rPinky, 'rgba(255,255,255,0.75)', 2);
+        }
 
         // Legs: Femur -> Tibia/Fibula -> Calcaneus (Heel) & Metatarsals (Foot)
         drawBone(lHip, lKnee);
@@ -313,33 +343,55 @@
         drawBone(rAnkle, rFoot, 'rgba(255,255,255,0.8)', 2.5);
         drawBone(rHeel, rFoot, 'rgba(255,255,255,0.65)', 2);
 
-        // 2. Map Every Joint on the Body
-        // All 33 MediaPipe Landmarks (face, hands, wrists, elbows, ankles, heels, toes)
-        for (let i = 0; i < lm.length; i++) {
-          drawJoint(pt(i), 4.5, '#60a5fa', '#1e3a8a', 1.5);
+        // 2. Normal Anatomical Joints (Small Dots - Single Unified Color, No Face Dots)
+        const normalBodyJoints = [
+          cervicalBase, thoracicMid, lumbarMid,
+          lElbow, rElbow,
+          lWrist, rWrist,
+          lHip, rHip,
+          lAnkle, rAnkle,
+          lHeel, rHeel,
+          lFoot, rFoot
+        ];
+        if (!hasDetailedHands) {
+          normalBodyJoints.push(lThumb, rThumb, lIndex, rIndex, lPinky, rPinky);
         }
-
-        // Vertebral & Anatomical Midline Nodes (Head, C7 Neck, Thoracic, Lumbar)
-        drawJoint(headCenter, 5, '#38bdf8', '#ffffff', 1.5);
-        drawJoint(cervicalBase, 6, '#38bdf8', '#ffffff', 2);
-        drawJoint(thoracicMid, 5, '#34d399', '#ffffff', 1.5);
-        drawJoint(lumbarMid, 5, '#34d399', '#ffffff', 1.5);
-
-        // Secondary Limb Joints (Elbows, Wrists, Ankles)
-        [lElbow, rElbow, lWrist, rWrist, lAnkle, rAnkle].forEach(j => {
-          drawJoint(j, 6.5, '#818cf8', '#ffffff', 2);
+        normalBodyJoints.forEach(j => {
+          drawJoint(j, 4.5, NORMAL_COLOR, '#ffffff', 1.5);
         });
 
-        // 3. Large Highlighted Primary Tracking Nodes (Shoulders, Hip Sockets, Pelvis CoM, Knees)
-        drawJoint(lShoulder, 9, '#38bdf8', '#ffffff', 2.5);
-        drawJoint(rShoulder, 9, '#38bdf8', '#ffffff', 2.5);
+        // 3. Major Joints (Big Dots - Single Unified Color: Shoulders, Pelvis/CoM, Knees)
+        [lShoulder, rShoulder, pelvisCenter, lKnee, rKnee].forEach(j => {
+          drawJoint(j, 9, MAJOR_COLOR, '#ffffff', 2.5);
+        });
+      }
 
-        drawJoint(lHip, 7.5, '#10b981', '#ffffff', 2);
-        drawJoint(rHip, 7.5, '#10b981', '#ffffff', 2);
-        drawJoint(pelvisCenter, 9.5, '#10b981', '#ffffff', 2.5); // Sacrum / Center of Mass
+      // 4. Full 21-Joint Hand Skeleton Mapping (Every Knuckle, Finger Joint & Tip)
+      if (hasDetailedHands) {
+        const fingerChains = [
+          [0, 1, 2, 3, 4],       // Thumb (CMC, MCP, IP, Tip)
+          [0, 5, 6, 7, 8],       // Index (MCP, PIP, DIP, Tip)
+          [0, 9, 10, 11, 12],    // Middle (MCP, PIP, DIP, Tip)
+          [0, 13, 14, 15, 16],   // Ring (MCP, PIP, DIP, Tip)
+          [0, 17, 18, 19, 20],   // Pinky (MCP, PIP, DIP, Tip)
+          [5, 9, 13, 17]         // Transverse Metacarpal Arch (Knuckles)
+        ];
 
-        drawJoint(lKnee, 9, '#f59e0b', '#ffffff', 2.5);
-        drawJoint(rKnee, 9, '#f59e0b', '#ffffff', 2.5);
+        latestHandResults.multiHandLandmarks.forEach((handLm) => {
+          const hPts = handLm.map(p => ({ x: p.x * w, y: p.y * h, vis: 1 }));
+
+          // Draw all metacarpal & phalangeal bones
+          fingerChains.forEach(chain => {
+            for (let i = 0; i < chain.length - 1; i++) {
+              drawBone(hPts[chain[i]], hPts[chain[i + 1]], 'rgba(255, 255, 255, 0.85)', 2);
+            }
+          });
+
+          // Draw all 21 hand joints in the Normal Joint color
+          hPts.forEach((hp, idx) => {
+            drawJoint(hp, idx === 0 ? 4.5 : 3.2, NORMAL_COLOR, '#ffffff', 1.2);
+          });
+        });
       }
 
       ctx.restore();
