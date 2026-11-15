@@ -178,32 +178,52 @@
       ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
 
       if (results.poseLandmarks) {
-        // 1. Draw Full Skeleton Connectivity & Joints
+        // 1. Draw Full Skeleton Connectivity & All 33 Joint Dots
         drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, {
-          color: 'rgba(255, 255, 255, 0.5)',
-          lineWidth: 2
+          color: 'rgba(255, 255, 255, 0.7)',
+          lineWidth: 2.5
         });
         drawLandmarks(ctx, results.poseLandmarks, {
           color: '#3b82f6',
-          lineWidth: 1,
-          radius: 3.5
+          fillColor: '#60a5fa',
+          lineWidth: 1.5,
+          radius: 4.5
         });
 
-        // 2. Center of Mass (Pelvis / Hip Midpoint) Node
+        // Helper to draw large highlighted joint nodes (same style as hip CoM)
+        const drawMajorJoint = (x, y, fillColor) => {
+          ctx.beginPath();
+          ctx.arc(x, y, 9, 0, Math.PI * 2);
+          ctx.fillStyle = fillColor;
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        };
+
+        // 2. Highlighted Major Joints: Shoulders (11, 12) and Knees (25, 26)
+        const majorJointIndices = [
+          { idx: 11, color: '#38bdf8' }, // Left Shoulder
+          { idx: 12, color: '#38bdf8' }, // Right Shoulder
+          { idx: 25, color: '#f59e0b' }, // Left Knee
+          { idx: 26, color: '#f59e0b' }  // Right Knee
+        ];
+
+        majorJointIndices.forEach(({ idx, color }) => {
+          const lm = results.poseLandmarks[idx];
+          if (lm && lm.visibility > 0.5) {
+            drawMajorJoint(lm.x * canvas.width, lm.y * canvas.height, color);
+          }
+        });
+
+        // 3. Center of Mass (Pelvis / Hip Midpoint) Node
         const leftHip = results.poseLandmarks[23];
         const rightHip = results.poseLandmarks[24];
 
         if (leftHip && rightHip && leftHip.visibility > 0.5 && rightHip.visibility > 0.5) {
           const centerX = ((leftHip.x + rightHip.x) / 2) * canvas.width;
           const centerY = ((leftHip.y + rightHip.y) / 2) * canvas.height;
-
-          ctx.beginPath();
-          ctx.arc(centerX, centerY, 9, 0, Math.PI * 2);
-          ctx.fillStyle = '#10b981';
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2.5;
-          ctx.stroke();
+          drawMajorJoint(centerX, centerY, '#10b981');
         }
       }
 
