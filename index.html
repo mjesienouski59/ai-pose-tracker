@@ -66,20 +66,25 @@
     Awaiting camera access
   </div>
 
-  <!-- MediaPipe Dependencies -->
+  <!-- MediaPipe Pose Engine -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
 
   <script>
     // AI Tracker State
     let pose = null;
-    let hands = null;
+    let handWorkerFrame = null;
+    let handEngineReady = false;
     let latestPoseResults = null;
     let latestHandResults = null;
+    let isProcessingPose = false;
+    let isProcessingHands = false;
     let stream = null;
     let isMirrored = false;
     let facingMode = 'environment';
+
+    // Reusable offscreen canvas for sending crisp frames to the isolated Hand engine
+    const handCaptureCanvas = document.createElement('canvas');
+    const handCaptureCtx = handCaptureCanvas.getContext('2d');
 
     // DOM Elements
     const videoEl = document.getElementById('videoEl');
@@ -95,8 +100,65 @@
       document.getElementById('flipLabel').textContent = 'Camera: ' + (facingMode === 'environment' ? 'Rear' : 'Front');
     }
 
+    // Create an isolated iframe context for @mediapipe/hands so its Emscripten WASM Module
+    // never collides with @mediapipe/pose's global Module object.
+    function createIsolatedHandsEngine() {
+      return new Promise((resolve) => {
+        const iframe = document.createElement('iframe');
+        iframe.style.display = 'none';
+        document.body.appendChild(iframe);
+
+        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
+        iframeDoc.open();
+        iframeDoc.write(`
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"><\/script>
+          </head>
+          <body>
+            <script>
+              const hands = new Hands({
+                locateFile: (file) => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + file
+              });
+              hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.35,
+                minTrackingConfidence: 0.35
+              });
+              hands.onResults((results) => {
+                window.parent.postMessage({
+                  type: 'HAND_RESULTS',
+                  multiHandLandmarks: results.multiHandLandmarks || []
+                }, '*');
+              });
+              window.processHandImage = async (imgBitmapOrCanvas) => {
+                await hands.send({ image: imgBitmapOrCanvas });
+              };
+              window.parent.postMessage({ type: 'HANDS_READY' }, '*');
+            <\/script>
+          </body>
+          </html>
+        `);
+        iframeDoc.close();
+
+        const onMessage = (event) => {
+          if (!event.data) return;
+          if (event.data.type === 'HANDS_READY') {
+            handEngineReady = true;
+            handWorkerFrame = iframe.contentWindow;
+            resolve();
+          } else if (event.data.type === 'HAND_RESULTS') {
+            latestHandResults = { multiHandLandmarks: event.data.multiHandLandmarks };
+          }
+        };
+        window.addEventListener('message', onMessage);
+      });
+    }
+
     async function initMediaPipe() {
-      setStatus('Loading MediaPipe Pose & Hand Engines...');
+      setStatus('Loading MediaPipe Pose & 21-Point Hand Engines...');
       document.getElementById('btnStart').disabled = true;
       document.getElementById('btnStart').textContent = 'Loading...';
 
@@ -105,7 +167,7 @@
       });
 
       pose.setOptions({
-        modelComplexity: 2,
+        modelComplexity: 1,
         smoothLandmarks: true,
         enableSegmentation: false,
         minDetectionConfidence: 0.5,
@@ -114,27 +176,9 @@
 
       pose.onResults((results) => {
         latestPoseResults = results;
-        renderFrame();
       });
 
-      hands = new Hands({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
-      });
-
-      hands.setOptions({
-        maxNumHands: 2,
-        modelComplexity: 1,
-        minDetectionConfidence: 0.4,
-        minTrackingConfidence: 0.4
-      });
-
-      hands.onResults((results) => {
-        latestHandResults = results;
-        if (!latestPoseResults || !latestPoseResults.poseLandmarks) {
-          renderFrame();
-        }
-      });
-
+      await createIsolatedHandsEngine();
       await initCamera();
     }
 
@@ -180,25 +224,51 @@
     }
 
     function startProcessing() {
-      const frameLoop = async () => {
+      const poseLoop = async () => {
         if (videoEl.paused || videoEl.ended) return;
-        try {
-          await Promise.all([
-            pose.send({ image: videoEl }),
-            hands.send({ image: videoEl })
-          ]);
-        } catch (err) {
-          console.error('Tracking frame error:', err);
+
+        if (!isProcessingPose && videoEl.readyState >= 2) {
+          isProcessingPose = true;
+          try {
+            await pose.send({ image: videoEl });
+            renderFrame();
+          } catch (err) {
+            console.error('Pose frame error:', err);
+          } finally {
+            isProcessingPose = false;
+          }
         }
-        requestAnimationFrame(frameLoop);
+
+        requestAnimationFrame(poseLoop);
       };
-      frameLoop();
+
+      const handLoop = async () => {
+        if (videoEl.paused || videoEl.ended) return;
+
+        if (handEngineReady && handWorkerFrame && !isProcessingHands && videoEl.readyState >= 2) {
+          isProcessingHands = true;
+          try {
+            if (handCaptureCanvas.width !== videoEl.videoWidth || handCaptureCanvas.height !== videoEl.videoHeight) {
+              handCaptureCanvas.width = videoEl.videoWidth;
+              handCaptureCanvas.height = videoEl.videoHeight;
+            }
+            handCaptureCtx.drawImage(videoEl, 0, 0, handCaptureCanvas.width, handCaptureCanvas.height);
+            await handWorkerFrame.processHandImage(handCaptureCanvas);
+          } catch (err) {
+            console.error('Hand frame error:', err);
+          } finally {
+            isProcessingHands = false;
+          }
+        }
+
+        requestAnimationFrame(handLoop);
+      };
+
+      poseLoop();
+      handLoop();
     }
 
     function renderFrame() {
-      const results = latestPoseResults;
-      if (!results) return;
-
       ctx.save();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -207,8 +277,10 @@
         ctx.scale(-1, 1);
       }
 
-      ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+      const frameSource = (latestPoseResults && latestPoseResults.image) ? latestPoseResults.image : videoEl;
+      ctx.drawImage(frameSource, 0, 0, canvas.width, canvas.height);
 
+      const results = latestPoseResults || {};
       const w = canvas.width;
       const h = canvas.height;
 
