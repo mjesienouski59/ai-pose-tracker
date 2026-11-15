@@ -101,7 +101,7 @@
       });
 
       pose.setOptions({
-        modelComplexity: 1,
+        modelComplexity: 2,
         smoothLandmarks: true,
         enableSegmentation: false,
         minDetectionConfidence: 0.5,
@@ -178,53 +178,168 @@
       ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
 
       if (results.poseLandmarks) {
-        // 1. Draw Full Skeleton Connectivity & All 33 Joint Dots
-        drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, {
-          color: 'rgba(255, 255, 255, 0.7)',
-          lineWidth: 2.5
-        });
-        drawLandmarks(ctx, results.poseLandmarks, {
-          color: '#3b82f6',
-          fillColor: '#60a5fa',
-          lineWidth: 1.5,
-          radius: 4.5
+        const lm = results.poseLandmarks;
+        const w = canvas.width;
+        const h = canvas.height;
+
+        // Helper to convert normalized landmark to pixel coords
+        const pt = (idx) => ({
+          x: lm[idx].x * w,
+          y: lm[idx].y * h,
+          vis: lm[idx].visibility ?? 1
         });
 
-        // Helper to draw large highlighted joint nodes (same style as hip CoM)
-        const drawMajorJoint = (x, y, fillColor) => {
+        const mid = (a, b) => ({
+          x: (a.x + b.x) / 2,
+          y: (a.y + b.y) / 2,
+          vis: Math.min(a.vis, b.vis)
+        });
+
+        const drawBone = (p1, p2, color = 'rgba(255, 255, 255, 0.85)', width = 3) => {
+          if (p1.vis < 0.35 || p2.vis < 0.35) return;
           ctx.beginPath();
-          ctx.arc(x, y, 9, 0, Math.PI * 2);
-          ctx.fillStyle = fillColor;
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2.5;
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = width;
+          ctx.lineCap = 'round';
           ctx.stroke();
         };
 
-        // 2. Highlighted Major Joints: Shoulders (11, 12) and Knees (25, 26)
-        const majorJointIndices = [
-          { idx: 11, color: '#38bdf8' }, // Left Shoulder
-          { idx: 12, color: '#38bdf8' }, // Right Shoulder
-          { idx: 25, color: '#f59e0b' }, // Left Knee
-          { idx: 26, color: '#f59e0b' }  // Right Knee
-        ];
-
-        majorJointIndices.forEach(({ idx, color }) => {
-          const lm = results.poseLandmarks[idx];
-          if (lm && lm.visibility > 0.5) {
-            drawMajorJoint(lm.x * canvas.width, lm.y * canvas.height, color);
+        const drawJoint = (p, radius, fill, stroke = '#ffffff', strokeW = 2) => {
+          if (p.vis < 0.35) return;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+          ctx.fillStyle = fill;
+          ctx.fill();
+          if (strokeW > 0) {
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = strokeW;
+            ctx.stroke();
           }
+        };
+
+        // Core anatomical landmarks
+        const nose = pt(0);
+        const lEar = pt(7), rEar = pt(8);
+        const lMouth = pt(9), rMouth = pt(10);
+        const lShoulder = pt(11), rShoulder = pt(12);
+        const lElbow = pt(13), rElbow = pt(14);
+        const lWrist = pt(15), rWrist = pt(16);
+        const lPinky = pt(17), rPinky = pt(18);
+        const lIndex = pt(19), rIndex = pt(20);
+        const lThumb = pt(21), rThumb = pt(22);
+        const lHip = pt(23), rHip = pt(24);
+        const lKnee = pt(25), rKnee = pt(26);
+        const lAnkle = pt(27), rAnkle = pt(28);
+        const lHeel = pt(29), rHeel = pt(30);
+        const lFoot = pt(31), rFoot = pt(32);
+
+        // Derived anatomical skeletal landmarks (Skull base, Cervical C7, Thoracic/Lumbar Spine, Sacrum/Pelvis)
+        const headCenter = mid(lEar, rEar);
+        const jawCenter = mid(lMouth, rMouth);
+        const cervicalBase = mid(lShoulder, rShoulder); // C7 / Clavicle notch
+        const pelvisCenter = mid(lHip, rHip);           // Sacrum / CoM
+
+        // Estimate spinal curvature using torso vector + forward/lateral lean from head/nose & hip tilt
+        const torsoDx = cervicalBase.x - pelvisCenter.x;
+        const torsoDy = cervicalBase.y - pelvisCenter.y;
+        const headShiftX = (headCenter.x - cervicalBase.x) * 0.35;
+        const headShiftY = (headCenter.y - cervicalBase.y) * 0.15;
+
+        // Thoracic (T6) & Lumbar (L3) vertebral nodes that flex naturally when bending
+        const thoracicMid = {
+          x: pelvisCenter.x + torsoDx * 0.62 + headShiftX * 0.6,
+          y: pelvisCenter.y + torsoDy * 0.62 + headShiftY * 0.5,
+          vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
+        };
+        const lumbarMid = {
+          x: pelvisCenter.x + torsoDx * 0.30 + headShiftX * 0.25,
+          y: pelvisCenter.y + torsoDy * 0.30 + headShiftY * 0.2,
+          vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
+        };
+
+        // 1. Draw Internal Anatomical Bones (instead of outer box silhouette)
+        // Skull & Cervical Spine
+        drawBone(headCenter, nose, 'rgba(226, 232, 240, 0.7)', 2);
+        drawBone(headCenter, jawCenter, 'rgba(226, 232, 240, 0.7)', 2);
+        drawBone(headCenter, cervicalBase, '#38bdf8', 3.5);
+
+        // Articulated Vertebral Column (C7 -> Thoracic -> Lumbar -> Sacrum)
+        if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
+          ctx.beginPath();
+          ctx.moveTo(cervicalBase.x, cervicalBase.y);
+          ctx.quadraticCurveTo(thoracicMid.x, thoracicMid.y, lumbarMid.x, lumbarMid.y);
+          ctx.quadraticCurveTo(lumbarMid.x, lumbarMid.y, pelvisCenter.x, pelvisCenter.y);
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 4;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+
+        // Clavicles (Sternum/C7 to Left & Right Glenohumeral Shoulder Joints)
+        drawBone(cervicalBase, lShoulder, '#7dd3fc', 3);
+        drawBone(cervicalBase, rShoulder, '#7dd3fc', 3);
+
+        // Pelvic Girdle (Sacrum to Left & Right Acetabulum Hip Joints)
+        drawBone(pelvisCenter, lHip, '#6ee7b7', 3.5);
+        drawBone(pelvisCenter, rHip, '#6ee7b7', 3.5);
+
+        // Arms: Humerus -> Radius/Ulna -> Metacarpals/Phalanges
+        drawBone(lShoulder, lElbow);
+        drawBone(lElbow, lWrist);
+        drawBone(lWrist, lThumb, 'rgba(255,255,255,0.75)', 2);
+        drawBone(lWrist, lIndex, 'rgba(255,255,255,0.75)', 2);
+        drawBone(lWrist, lPinky, 'rgba(255,255,255,0.75)', 2);
+        drawBone(lIndex, lPinky, 'rgba(255,255,255,0.5)', 1.5);
+
+        drawBone(rShoulder, rElbow);
+        drawBone(rElbow, rWrist);
+        drawBone(rWrist, rThumb, 'rgba(255,255,255,0.75)', 2);
+        drawBone(rWrist, rIndex, 'rgba(255,255,255,0.75)', 2);
+        drawBone(rWrist, rPinky, 'rgba(255,255,255,0.75)', 2);
+        drawBone(rIndex, rPinky, 'rgba(255,255,255,0.5)', 1.5);
+
+        // Legs: Femur -> Tibia/Fibula -> Calcaneus (Heel) & Metatarsals (Foot)
+        drawBone(lHip, lKnee);
+        drawBone(lKnee, lAnkle);
+        drawBone(lAnkle, lHeel, 'rgba(255,255,255,0.8)', 2.5);
+        drawBone(lAnkle, lFoot, 'rgba(255,255,255,0.8)', 2.5);
+        drawBone(lHeel, lFoot, 'rgba(255,255,255,0.65)', 2);
+
+        drawBone(rHip, rKnee);
+        drawBone(rKnee, rAnkle);
+        drawBone(rAnkle, rHeel, 'rgba(255,255,255,0.8)', 2.5);
+        drawBone(rAnkle, rFoot, 'rgba(255,255,255,0.8)', 2.5);
+        drawBone(rHeel, rFoot, 'rgba(255,255,255,0.65)', 2);
+
+        // 2. Map Every Joint on the Body
+        // All 33 MediaPipe Landmarks (face, hands, wrists, elbows, ankles, heels, toes)
+        for (let i = 0; i < lm.length; i++) {
+          drawJoint(pt(i), 4.5, '#60a5fa', '#1e3a8a', 1.5);
+        }
+
+        // Vertebral & Anatomical Midline Nodes (Head, C7 Neck, Thoracic, Lumbar)
+        drawJoint(headCenter, 5, '#38bdf8', '#ffffff', 1.5);
+        drawJoint(cervicalBase, 6, '#38bdf8', '#ffffff', 2);
+        drawJoint(thoracicMid, 5, '#34d399', '#ffffff', 1.5);
+        drawJoint(lumbarMid, 5, '#34d399', '#ffffff', 1.5);
+
+        // Secondary Limb Joints (Elbows, Wrists, Ankles)
+        [lElbow, rElbow, lWrist, rWrist, lAnkle, rAnkle].forEach(j => {
+          drawJoint(j, 6.5, '#818cf8', '#ffffff', 2);
         });
 
-        // 3. Center of Mass (Pelvis / Hip Midpoint) Node
-        const leftHip = results.poseLandmarks[23];
-        const rightHip = results.poseLandmarks[24];
+        // 3. Large Highlighted Primary Tracking Nodes (Shoulders, Hip Sockets, Pelvis CoM, Knees)
+        drawJoint(lShoulder, 9, '#38bdf8', '#ffffff', 2.5);
+        drawJoint(rShoulder, 9, '#38bdf8', '#ffffff', 2.5);
 
-        if (leftHip && rightHip && leftHip.visibility > 0.5 && rightHip.visibility > 0.5) {
-          const centerX = ((leftHip.x + rightHip.x) / 2) * canvas.width;
-          const centerY = ((leftHip.y + rightHip.y) / 2) * canvas.height;
-          drawMajorJoint(centerX, centerY, '#10b981');
-        }
+        drawJoint(lHip, 7.5, '#10b981', '#ffffff', 2);
+        drawJoint(rHip, 7.5, '#10b981', '#ffffff', 2);
+        drawJoint(pelvisCenter, 9.5, '#10b981', '#ffffff', 2.5); // Sacrum / Center of Mass
+
+        drawJoint(lKnee, 9, '#f59e0b', '#ffffff', 2.5);
+        drawJoint(rKnee, 9, '#f59e0b', '#ffffff', 2.5);
       }
 
       ctx.restore();
