@@ -389,11 +389,50 @@
           vis: Math.min(cervicalBase.vis, pelvisCenter.vis)
         };
 
-        // 1. Draw Internal Anatomical Bones
-        // Cervical Spine (Skull base -> C7)
-        drawBone(headCenter, cervicalBase, 'rgba(255, 255, 255, 0.85)', 3);
+        // Helper to evaluate cubic Bezier points & tangents along the thoracolumbar spine
+        const evalSpineBezier = (t) => {
+          const mt = 1 - t;
+          const x = mt * mt * mt * cervicalBase.x +
+                    3 * mt * mt * t * thoracicSpine.x +
+                    3 * mt * t * t * lumbarSpine.x +
+                    t * t * t * pelvisCenter.x;
+          const y = mt * mt * mt * cervicalBase.y +
+                    3 * mt * mt * t * thoracicSpine.y +
+                    3 * mt * t * t * lumbarSpine.y +
+                    t * t * t * pelvisCenter.y;
+          const tx = 3 * mt * mt * (thoracicSpine.x - cervicalBase.x) +
+                     6 * mt * t * (lumbarSpine.x - thoracicSpine.x) +
+                     3 * t * t * (pelvisCenter.x - lumbarSpine.x);
+          const ty = 3 * mt * mt * (thoracicSpine.y - cervicalBase.y) +
+                     6 * mt * t * (lumbarSpine.y - thoracicSpine.y) +
+                     3 * t * t * (pelvisCenter.y - lumbarSpine.y);
+          return { x, y, angle: Math.atan2(ty, tx) + Math.PI / 2 };
+        };
 
-        // Articulated Vertebral Column (C7 -> Thoracic -> Lumbar -> Sacrum)
+        // Helper to draw a flattened, anatomically proportioned vertebral body
+        const drawVertebra = (x, y, angle, width, height) => {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(angle);
+          ctx.beginPath();
+          if (ctx.roundRect) {
+            ctx.roundRect(-width / 2, -height / 2, width, height, height * 0.38);
+          } else {
+            ctx.rect(-width / 2, -height / 2, width, height);
+          }
+          ctx.fillStyle = NORMAL_COLOR;
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        };
+
+        // 1. Draw Internal Anatomical Bones
+        // Cervical Spine axis (Skull base -> C7)
+        drawBone(headCenter, cervicalBase, 'rgba(255, 255, 255, 0.7)', 2);
+
+        // Articulated Vertebral Column axis (C7 -> Thoracic -> Lumbar -> Sacrum)
         if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
           ctx.beginPath();
           ctx.moveTo(cervicalBase.x, cervicalBase.y);
@@ -402,8 +441,8 @@
             lumbarSpine.x, lumbarSpine.y,
             pelvisCenter.x, pelvisCenter.y
           );
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+          ctx.lineWidth = 2;
           ctx.lineCap = 'round';
           ctx.stroke();
         }
@@ -443,9 +482,40 @@
         drawBone(rAnkle, rFoot, 'rgba(255,255,255,0.8)', 2.5);
         drawBone(rHeel, rFoot, 'rgba(255,255,255,0.65)', 2);
 
-        // 2. Normal Anatomical Joints (Small Dots - Single Unified Color, No Face Dots)
+        // 2. Individual Flattened Spinal Vertebrae (7 Cervical C1–C7, 12 Thoracic T1–T12, 5 Lumbar L1–L5)
+        const shoulderSpan = Math.hypot(rShoulder.x - lShoulder.x, rShoulder.y - lShoulder.y);
+        const baseWidth = Math.max(8, Math.min(18, shoulderSpan * 0.13));
+
+        // 7 Cervical Vertebrae (C1–C7) from Skull Base to Clavicle Notch
+        if (headCenter.vis >= 0.35 && cervicalBase.vis >= 0.35) {
+          const neckLen = Math.hypot(cervicalBase.x - headCenter.x, cervicalBase.y - headCenter.y);
+          const neckAngle = Math.atan2(cervicalBase.y - headCenter.y, cervicalBase.x - headCenter.x) + Math.PI / 2;
+          const cHeight = Math.max(2.2, Math.min(4.2, (neckLen / 7) * 0.58));
+          for (let i = 0; i < 7; i++) {
+            const t = (i + 0.5) / 7;
+            const vx = headCenter.x + (cervicalBase.x - headCenter.x) * t;
+            const vy = headCenter.y + (cervicalBase.y - headCenter.y) * t;
+            const cWidth = baseWidth * (0.62 + t * 0.16);
+            drawVertebra(vx, vy, neckAngle, cWidth, cHeight);
+          }
+        }
+
+        // 17 Thoracolumbar Vertebrae (12 Thoracic T1–T12 + 5 Lumbar L1–L5) along the curved spine
+        if (cervicalBase.vis >= 0.35 && pelvisCenter.vis >= 0.35) {
+          const spineLen = Math.hypot(pelvisCenter.x - cervicalBase.x, pelvisCenter.y - cervicalBase.y);
+          const tlCount = 17;
+          for (let i = 0; i < tlCount; i++) {
+            const t = (i + 0.5) / tlCount;
+            const poseSample = evalSpineBezier(t);
+            const isLumbar = i >= 12; // Bottom 5 vertebrae are wider, thicker Lumbar (L1-L5)
+            const vWidth = baseWidth * (isLumbar ? (0.98 + (i - 12) * 0.05) : (0.78 + (i / 12) * 0.18));
+            const vHeight = Math.max(2.5, Math.min(5.5, (spineLen / tlCount) * (isLumbar ? 0.65 : 0.56)));
+            drawVertebra(poseSample.x, poseSample.y, poseSample.angle, vWidth, vHeight);
+          }
+        }
+
+        // 3. Normal Anatomical Joints (Small Dots - Single Unified Color, No Face Dots)
         const normalBodyJoints = [
-          cervicalBase, thoracicSpine, lumbarSpine,
           lElbow, rElbow,
           lHip, rHip,
           lAnkle, rAnkle,
@@ -461,7 +531,7 @@
           drawJoint(j, 4.5, NORMAL_COLOR, '#ffffff', 1.5);
         });
 
-        // 3. Major Joints (Big Dots - Single Unified Color: Shoulders, Pelvis/CoM, Knees)
+        // 4. Major Joints (Big Dots - Single Unified Color: Shoulders, Pelvis/CoM, Knees)
         [lShoulder, rShoulder, pelvisCenter, lKnee, rKnee].forEach(j => {
           drawJoint(j, 9, MAJOR_COLOR, '#ffffff', 2.5);
         });
