@@ -99,6 +99,18 @@
       <div id="modeBadgeOverlay" class="absolute top-3 right-3 bg-zinc-950/80 backdrop-blur-md border border-zinc-800 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider text-emerald-400">
         Posture &amp; Spine
       </div>
+
+      <!-- Real-Time Movement Deviation / Alert Banner Overlay -->
+      <div id="deviationAlertOverlay" class="hidden absolute bottom-3 left-3 right-3 bg-zinc-950/90 backdrop-blur-md border border-amber-500/60 px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 shadow-lg transition-all">
+        <span id="deviationAlertDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 mt-1 shrink-0 animate-ping"></span>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <span id="deviationAlertTitle" class="text-[11px] font-extrabold uppercase tracking-wider text-amber-400">Movement Deviation Detected</span>
+            <span id="deviationAlertCount" class="text-[10px] font-bold text-zinc-400 tabular-nums">1 Flag</span>
+          </div>
+          <p id="deviationAlertDetail" class="text-xs text-zinc-200 font-medium truncate mt-0.5">Monitoring biomechanics...</p>
+        </div>
+      </div>
     </div>
 
     <!-- Live Clinical Telemetry Strip (Adapts to Dropdown Focus) -->
@@ -267,6 +279,7 @@
     let peakMetrics = {
       maxTrunkFlex: 0,
       maxShoulderTilt: 0,
+      maxForwardHeadPct: 0,
       maxIndexMcpFlex: 0,
       maxIndexPipFlex: 0,
       minPinchRatio: 999,
@@ -275,10 +288,16 @@
       maxRShoulder: 0,
       maxLElbow: 0,
       maxRElbow: 0,
+      maxShoulderAsym: 0,
+      minLKneeFlex: 180,
+      minRKneeFlex: 180,
       minKneeFlex: 180,
+      maxKneeAsym: 0,
+      maxHipDropPct: 0,
       maxComSway: 0,
       stsCount: 0,
-      wasSeated: false
+      wasSeated: false,
+      detectedFlags: {} // Stores { flagKey: { label, detail, severity, frames } }
     };
 
     // Recording & Clinical Analysis State
@@ -330,6 +349,7 @@
       peakMetrics = {
         maxTrunkFlex: 0,
         maxShoulderTilt: 0,
+        maxForwardHeadPct: 0,
         maxIndexMcpFlex: 0,
         maxIndexPipFlex: 0,
         minPinchRatio: 999,
@@ -338,11 +358,54 @@
         maxRShoulder: 0,
         maxLElbow: 0,
         maxRElbow: 0,
+        maxShoulderAsym: 0,
+        minLKneeFlex: 180,
+        minRKneeFlex: 180,
         minKneeFlex: 180,
+        maxKneeAsym: 0,
+        maxHipDropPct: 0,
         maxComSway: 0,
         stsCount: 0,
-        wasSeated: false
+        wasSeated: false,
+        detectedFlags: {}
       };
+      updateLiveDeviationBanner([]);
+    }
+
+    // Record and debounce clinical movement flags so transient jitter isn't over-reported
+    function registerDeviationFlag(key, label, detail, severity = 'warn') {
+      if (!peakMetrics.detectedFlags[key]) {
+        peakMetrics.detectedFlags[key] = { label, detail, severity, frames: 0 };
+      }
+      peakMetrics.detectedFlags[key].frames += 1;
+      peakMetrics.detectedFlags[key].detail = detail;
+      peakMetrics.detectedFlags[key].severity = severity;
+    }
+
+    function updateLiveDeviationBanner(activeFrameFlags) {
+      const banner = document.getElementById('deviationAlertOverlay');
+      const titleEl = document.getElementById('deviationAlertTitle');
+      const countEl = document.getElementById('deviationAlertCount');
+      const detailEl = document.getElementById('deviationAlertDetail');
+      const dotEl = document.getElementById('deviationAlertDot');
+
+      if (!activeFrameFlags || activeFrameFlags.length === 0) {
+        banner.classList.add('hidden');
+        return;
+      }
+
+      const primary = activeFrameFlags[0];
+      const isCritical = activeFrameFlags.some(f => f.severity === 'critical');
+
+      banner.classList.remove('hidden');
+      banner.classList.toggle('border-rose-500/70', isCritical);
+      banner.classList.toggle('border-amber-500/60', !isCritical);
+
+      dotEl.className = `w-2.5 h-2.5 rounded-full mt-1 shrink-0 animate-ping ${isCritical ? 'bg-rose-500' : 'bg-amber-400'}`;
+      titleEl.className = `text-[11px] font-extrabold uppercase tracking-wider ${isCritical ? 'text-rose-400' : 'text-amber-400'}`;
+      titleEl.textContent = primary.label;
+      countEl.textContent = activeFrameFlags.length > 1 ? `+${activeFrameFlags.length - 1} More` : 'Live Alert';
+      detailEl.textContent = activeFrameFlags.map(f => f.detail).join(' • ');
     }
 
     function applyClinicalModeUI(modeKey) {
@@ -674,6 +737,7 @@
 
       const lm = latestPoseResults && latestPoseResults.poseLandmarks;
       const activeHands = (latestHandResults && latestHandResults.multiHandLandmarks) ? latestHandResults.multiHandLandmarks : [];
+      const activeFrameFlags = [];
 
       let frameTelemetry = {
         t: performance.now(),
@@ -689,7 +753,8 @@
         comSwayPct: null,
         indexMcpFlex: null,
         indexPipFlex: null,
-        pinchRatio: null
+        pinchRatio: null,
+        flags: []
       };
 
       // Convert raw hand landmarks to canvas coordinates first so wrists can snap cleanly
@@ -887,6 +952,73 @@
         const ankleMid = midPoint(lAnkle, rAnkle);
         const comSwayPct = Math.round((Math.abs(pelvisCenter.x - ankleMid.x) / torsoLen) * 100);
 
+        // Additional cross-domain movement screening metrics (Gait/Limp, Forward Head, Asymmetry)
+        const forwardHeadPct = Math.round((Math.abs(earMid.x - shoulderCenter.x) / torsoLen) * 100);
+        const pelvicTiltDeg = Math.round((Math.atan2(Math.abs(lHip.y - rHip.y), Math.abs(lHip.x - rHip.x) || 1) * 180) / Math.PI);
+        const kneeAsymDeg = Math.abs(lKneeAngle - rKneeAngle);
+        const shoulderAsymDeg = Math.abs(lShoulderFlex - rShoulderFlex);
+        const bothLegsVisible = lKnee.visibility > 0.45 && rKnee.visibility > 0.45 && lHip.visibility > 0.45 && rHip.visibility > 0.45;
+
+        peakMetrics.maxForwardHeadPct = Math.max(peakMetrics.maxForwardHeadPct, forwardHeadPct);
+        peakMetrics.maxHipDropPct = Math.max(peakMetrics.maxHipDropPct, pelvicTiltDeg);
+        if (bothLegsVisible) {
+          peakMetrics.minLKneeFlex = Math.min(peakMetrics.minLKneeFlex, lKneeAngle);
+          peakMetrics.minRKneeFlex = Math.min(peakMetrics.minRKneeFlex, rKneeAngle);
+          peakMetrics.maxKneeAsym = Math.max(peakMetrics.maxKneeAsym, kneeAsymDeg);
+        }
+        if (lShoulder.visibility > 0.45 && rShoulder.visibility > 0.45) {
+          peakMetrics.maxShoulderAsym = Math.max(peakMetrics.maxShoulderAsym, shoulderAsymDeg);
+        }
+
+        // --- GLOBAL MOVEMENT ABNORMALITY SCREENING (Spotted in ANY mode) ---
+        // 1. Limp / Antalgic Gait / Unilateral Knee Guarding or Pelvic Drop
+        if (bothLegsVisible && (kneeAsymDeg >= 22 || pelvicTiltDeg >= 10)) {
+          const guardedSide = lKneeAngle > rKneeAngle ? 'Left' : 'Right';
+          const detail = kneeAsymDeg >= 22
+            ? `${guardedSide} leg guarding / limp pattern (${kneeAsymDeg}° L/R knee asymmetry)`
+            : `Pelvic drop / Trendelenburg sign (${pelvicTiltDeg}° hip tilt)`;
+          activeFrameFlags.push({ label: 'Gait / Limp Asymmetry', detail, severity: 'critical' });
+          registerDeviationFlag('limp_gait', 'Gait / Limp Asymmetry', detail, 'critical');
+
+          // Highlight asymmetrical knee/hip in amber/rose on skeleton
+          drawJoint(guardedSide === 'Left' ? lKnee : rKnee, 9, '#f43f5e', '#ffffff', 2);
+        }
+
+        // 2. Poor Posture (Slouched Trunk or Forward Head Carriage)
+        if (trunkFlexDeg > 16 || (profileFactor > 0.35 && forwardHeadPct > 24)) {
+          const detail = trunkFlexDeg > 16
+            ? `Slouched / anterior trunk lean (${trunkFlexDeg}° flexion)`
+            : `Forward head posture (${forwardHeadPct}% cervical protraction)`;
+          activeFrameFlags.push({ label: 'Postural Deviation', detail, severity: trunkFlexDeg > 25 ? 'critical' : 'warn' });
+          registerDeviationFlag('poor_posture', 'Postural Deviation', detail, trunkFlexDeg > 25 ? 'critical' : 'warn');
+        }
+
+        // 3. Shoulder Hiking / Girdle Asymmetry
+        if (shoulderTiltDeg >= 8) {
+          const hikedSide = lShoulder.y < rShoulder.y ? 'Left' : 'Right';
+          const detail = `${hikedSide} shoulder elevation / hiking (${shoulderTiltDeg}° tilt)`;
+          activeFrameFlags.push({ label: 'Shoulder Asymmetry', detail, severity: 'warn' });
+          registerDeviationFlag('shoulder_hike', 'Shoulder Asymmetry', detail, 'warn');
+          drawJoint(hikedSide === 'Left' ? lShoulder : rShoulder, 9, '#f59e0b', '#ffffff', 2);
+        }
+
+        // 4. Limited Upper Extremity Flexibility / Unilateral ROM Deficit
+        if (currentMode === 'ue_adl' && lShoulder.visibility > 0.45 && rShoulder.visibility > 0.45) {
+          const activeArmMax = Math.max(lShoulderFlex, rShoulderFlex);
+          const limitedSide = lShoulderFlex < rShoulderFlex ? 'Left' : 'Right';
+          if (shoulderAsymDeg >= 25 && activeArmMax > 75) {
+            const detail = `${limitedSide} shoulder restricted ROM (${Math.min(lShoulderFlex, rShoulderFlex)}° vs ${activeArmMax}°)`;
+            activeFrameFlags.push({ label: 'Restricted Shoulder ROM', detail, severity: 'warn' });
+            registerDeviationFlag('ue_rom_deficit', 'Restricted Shoulder ROM', detail, 'warn');
+          }
+          if (lElbowFlex > 35 && rElbowFlex > 35 && Math.abs(lElbowFlex - rElbowFlex) >= 25) {
+            const tightElbow = lElbowFlex > rElbowFlex ? 'Left' : 'Right';
+            const detail = `${tightElbow} elbow extension lag / limited flexibility (${Math.abs(lElbowFlex - rElbowFlex)}° diff)`;
+            activeFrameFlags.push({ label: 'Elbow Flexibility Deficit', detail, severity: 'warn' });
+            registerDeviationFlag('elbow_flex_deficit', 'Elbow Flexibility Deficit', detail, 'warn');
+          }
+        }
+
         frameTelemetry.trunkFlex = trunkFlexDeg;
         frameTelemetry.shoulderTilt = shoulderTiltDeg;
         frameTelemetry.lShoulderFlex = lShoulderFlex;
@@ -956,6 +1088,12 @@
           document.getElementById('metric3Value').textContent = phaseText;
           document.getElementById('metric3Value').className = 'text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate';
 
+          if (comSwayPct > 20) {
+            const detail = `Excessive lateral weight shift / balance sway (${comSwayPct}%)`;
+            activeFrameFlags.push({ label: 'Balance / CoM Instability', detail, severity: 'critical' });
+            registerDeviationFlag('balance_sway', 'Balance / CoM Instability', detail, 'critical');
+          }
+
           drawJoint(pelvisCenter, 7, '#f59e0b', '#ffffff', 2);
           drawAngleTag(pelvisCenter, `CoM Sway ${comSwayPct}%`, '#f59e0b');
           if (lKnee.visibility > 0.4) drawAngleTag(lKnee, `Knee ${avgKnee}°`, '#10b981');
@@ -1014,11 +1152,22 @@
           document.getElementById('metric2Value').textContent = `${oppPct}%`;
           document.getElementById('metric3Value').textContent = frameTelemetry.pinchRatio < 0.25 ? 'Tip Pinch Closed' : `Span ${frameTelemetry.pinchRatio}x`;
           document.getElementById('metric3Value').className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${frameTelemetry.pinchRatio < 0.25 ? 'text-emerald-400' : 'text-sky-400'}`;
+
+          // Detect Hand Stiffness / Limited Finger Flexion or Extension Lag
+          if (frameTelemetry.indexMcpFlex > 20 && frameTelemetry.indexPipFlex < 25) {
+            const detail = `PIP joint stiffness / limited finger curl (${frameTelemetry.indexPipFlex}° PIP)`;
+            activeFrameFlags.push({ label: 'Finger Flexibility Deficit', detail, severity: 'warn' });
+            registerDeviationFlag('hand_stiffness', 'Finger Flexibility Deficit', detail, 'warn');
+          }
         }
       } else if (currentMode === 'hand_rom') {
         document.getElementById('metric3Value').textContent = 'Show Hand to Cam';
         document.getElementById('metric3Value').className = 'text-xs sm:text-sm font-extrabold text-zinc-400 mt-1 truncate';
       }
+
+      // Update Real-Time On-Screen Deviation Banner
+      updateLiveDeviationBanner(activeFrameFlags);
+      frameTelemetry.flags = activeFrameFlags.map(f => f.label);
 
       if (isRecording) {
         recordedTelemetry.push(frameTelemetry);
@@ -1101,34 +1250,40 @@
       let assessmentText = '';
       let planText = '';
 
+      // Filter persistent clinical movement flags (detected across >= 6 frames to ignore single-frame noise)
+      const persistentFlags = Object.values(peakMetrics.detectedFlags).filter(f => f.frames >= 6);
+      const flagsSummaryStr = persistentFlags.length > 0
+        ? persistentFlags.map(f => `${f.label} (${f.detail})`).join('; ')
+        : 'No significant gait, postural, or joint ROM asymmetries detected.';
+
       if (currentMode === 'posture') {
-        objectiveText = `Client observed during "${taskName}" over ${durationSec}s. Peak anterior trunk flexion measured at ${peakMetrics.maxTrunkFlex}°; peak lateral shoulder girdle asymmetry measured at ${peakMetrics.maxShoulderTilt}°.`;
-        assessmentText = peakMetrics.maxTrunkFlex > 18
-          ? `Client demonstrates increased thoracic/lumbar flexion (${peakMetrics.maxTrunkFlex}°) and postural fatigue, increasing anterior spinal loading.`
+        objectiveText = `Client observed during "${taskName}" over ${durationSec}s. Peak anterior trunk flexion: ${peakMetrics.maxTrunkFlex}°; peak shoulder girdle asymmetry: ${peakMetrics.maxShoulderTilt}°; max forward head protraction: ${peakMetrics.maxForwardHeadPct}%.`;
+        assessmentText = peakMetrics.maxTrunkFlex > 16 || persistentFlags.length > 0
+          ? `Client demonstrates postural deviations including ${flagsSummaryStr}, increasing anterior spinal and cervical loading.`
           : `Client maintained functional neutral spinal alignment (≤${peakMetrics.maxTrunkFlex}° trunk flexion) and symmetrical shoulder level (${peakMetrics.maxShoulderTilt}° tilt) throughout task.`;
-        planText = peakMetrics.maxTrunkFlex > 18
-          ? `Implement lumbar support cues, ergonomic workstation height modification, and scapular retraction endurance training.`
+        planText = peakMetrics.maxTrunkFlex > 16 || persistentFlags.length > 0
+          ? `Implement lumbar support cues, ergonomic workstation height modification, chin-tuck cervical alignment drills, and scapular retraction endurance training.`
           : `Progress seated/standing task duration and introduce dynamic reaching outside base of support.`;
       } else if (currentMode === 'hand_rom') {
         const minPinchStr = peakMetrics.minPinchRatio < 900 ? `${peakMetrics.minPinchRatio}x palm ratio` : 'N/A';
         objectiveText = `21-point hand goniometry recorded during "${taskName}" (${durationSec}s). Peak Index MCP flexion: ${peakMetrics.maxIndexMcpFlex}°; Peak Index PIP flexion: ${peakMetrics.maxIndexPipFlex}°; Minimum Thumb-Index pinch aperture: ${minPinchStr}.`;
-        assessmentText = peakMetrics.minPinchRatio <= 0.25
+        assessmentText = peakMetrics.minPinchRatio <= 0.25 && persistentFlags.length === 0
           ? `Client achieved functional tip-to-tip prehension with active MCP (${peakMetrics.maxIndexMcpFlex}°) and PIP (${peakMetrics.maxIndexPipFlex}°) excursion suitable for fine motor ADLs.`
-          : `Reduced composite digital flexion (MCP ${peakMetrics.maxIndexMcpFlex}°, PIP ${peakMetrics.maxIndexPipFlex}°) limiting full opposition closure; functional grasp relies on wider cylindrical/lateral prehension.`;
-        planText = `Continue differential tendon gliding exercises, retrograde edema/scar management if indicated, and graded pinch-pin manipulation tasks.`;
+          : `Observed movement limitations: ${flagsSummaryStr}. Reduced composite digital flexion (MCP ${peakMetrics.maxIndexMcpFlex}°, PIP ${peakMetrics.maxIndexPipFlex}°) limits full opposition closure.`;
+        planText = `Continue differential tendon gliding exercises, joint mobilization/stretching for PIP/MCP flexibility, and graded pinch-pin manipulation tasks.`;
       } else if (currentMode === 'ue_adl') {
-        objectiveText = `Upper extremity kinematic analysis during "${taskName}" (${durationSec}s). Peak Shoulder Flexion: Left ${peakMetrics.maxLShoulder}° / Right ${peakMetrics.maxRShoulder}°. Peak Elbow Flexion: Left ${peakMetrics.maxLElbow}° / Right ${peakMetrics.maxRElbow}°. Compensatory trunk lean: ${peakMetrics.maxTrunkFlex}°.`;
-        assessmentText = peakMetrics.maxTrunkFlex > 18
-          ? `Client utilized ${peakMetrics.maxTrunkFlex}° compensatory trunk flexion/lean to achieve functional reach height, indicating proximal glenohumeral/scapular weakness or stiffness.`
-          : `Client demonstrated isolated glenohumeral and elbow excursion (L/R Sh: ${peakMetrics.maxLShoulder}°/${peakMetrics.maxRShoulder}°) without excessive trunk substitution.`;
-        planText = `Target active-assisted to active overhead flexion in scapular plane, eccentric control during ADL lowering, and core stabilization to minimize trunk compensation.`;
+        objectiveText = `Upper extremity kinematic analysis during "${taskName}" (${durationSec}s). Peak Shoulder Flexion: Left ${peakMetrics.maxLShoulder}° / Right ${peakMetrics.maxRShoulder}° (${peakMetrics.maxShoulderAsym}° L/R asymmetry). Peak Elbow Flexion: Left ${peakMetrics.maxLElbow}° / Right ${peakMetrics.maxRElbow}°. Compensatory trunk lean: ${peakMetrics.maxTrunkFlex}°.`;
+        assessmentText = persistentFlags.length > 0 || peakMetrics.maxTrunkFlex > 16
+          ? `Movement deviations noted: ${flagsSummaryStr}. Client exhibits restricted flexibility or proximal weakness requiring compensatory patterns.`
+          : `Client demonstrated isolated, symmetrical glenohumeral and elbow excursion (L/R Sh: ${peakMetrics.maxLShoulder}°/${peakMetrics.maxRShoulder}°) without trunk substitution.`;
+        planText = `Target active-assisted to active ROM stretching in scapular plane, eccentric control during ADL lowering, and core stabilization to eliminate compensatory lean.`;
       } else if (currentMode === 'transfers') {
         const minKneeStr = peakMetrics.minKneeFlex < 180 ? `${peakMetrics.minKneeFlex}°` : '--°';
-        objectiveText = `Functional mobility & balance trial during "${taskName}" (${durationSec}s). Completed ${peakMetrics.stsCount} full Sit-to-Stand cycle(s). Minimum knee flexion angle: ${minKneeStr}; Peak Center of Mass (CoM) lateral sway: ${peakMetrics.maxComSway}% of torso length.`;
-        assessmentText = peakMetrics.maxComSway > 20
-          ? `Elevated mediolateral CoM displacement (${peakMetrics.maxComSway}%) observed during weight-shift phase, indicating asymmetrical lower-extremity loading or dynamic balance deficit.`
+        objectiveText = `Functional mobility & balance trial during "${taskName}" (${durationSec}s). Completed ${peakMetrics.stsCount} full Sit-to-Stand cycle(s). Peak knee flexion (L/R): ${peakMetrics.minLKneeFlex}° / ${peakMetrics.minRKneeFlex}° (${peakMetrics.maxKneeAsym}° asymmetry); Peak CoM lateral sway: ${peakMetrics.maxComSway}%.`;
+        assessmentText = persistentFlags.length > 0 || peakMetrics.maxComSway > 20
+          ? `Observed mobility/gait deficits: ${flagsSummaryStr}. Asymmetrical lower-extremity loading or dynamic balance deficit noted.`
           : `Controlled anterior momentum transfer and symmetrical vertical ascent with minimal mediolateral CoM sway (${peakMetrics.maxComSway}%).`;
-        planText = `Practice blocked-to-random sit-to-stand transitions from varied seat heights with tactile/verbal cues for symmetrical foot placement and controlled eccentric descent.`;
+        planText = `Practice symmetrical weight-bearing sit-to-stand transitions, lower-extremity flexibility/strengthening on the guarded side, and dynamic balance progression.`;
       }
 
       lastGeneratedSoapText = [
@@ -1136,10 +1291,23 @@
         `S: Client participated in ${taskName} functional motion assessment (${durationSec}s).`,
         `O: ${objectiveText}`,
         `A: ${assessmentText}`,
-        `P: ${planText}`
+        `P: ${planText}`,
+        `DETECTED MOVEMENT FLAGS: ${flagsSummaryStr}`
       ].join('\n');
 
+      const flagsBadgeHtml = persistentFlags.length > 0
+        ? `<div class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30">
+             <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400 block mb-1.5">Detected Movement Problems &amp; Compensations</span>
+             <ul class="space-y-1 text-xs text-zinc-200">
+               ${persistentFlags.map(f => `<li class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full ${f.severity === 'critical' ? 'bg-rose-500' : 'bg-amber-400'}"></span><strong>${f.label}:</strong> ${f.detail}</li>`).join('')}
+             </ul>
+           </div>`
+        : `<div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 font-medium">
+             ✓ No significant limps, ROM asymmetries, or postural compensations detected during this trial.
+           </div>`;
+
       feedbackContainer.innerHTML = `
+        ${flagsBadgeHtml}
         <div class="p-3 rounded-lg bg-zinc-900/90 border border-zinc-800">
           <span class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 block mb-1">O — Objective Goniometry</span>
           <p class="text-zinc-200">${objectiveText}</p>
