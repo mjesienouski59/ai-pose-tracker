@@ -274,6 +274,7 @@
     let stream = null;
     let isMirrored = false;
     let facingMode = 'environment';
+    let animationFrameId = null;
 
     // Peak Clinical ROM Tracking State (Resettable per trial)
     let peakMetrics = {
@@ -297,17 +298,48 @@
       maxComSway: 0,
       stsCount: 0,
       wasSeated: false,
-      detectedFlags: {} // Stores { flagKey: { label, detail, severity, frames } }
+      detectedFlags: {}
     };
 
     // Recording & Clinical Analysis State
-// ... existing code ... -->
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isRecording = false;
+    let recordingStartTime = 0;
+    let recordingTimerInterval = null;
+    let recordedTelemetry = [];
+    let replayObjectUrl = null;
+    let lastGeneratedSoapText = '';
+
+    // Reusable offscreen canvas for sending frames to isolated Hand engine
+    const handInputCanvas = document.createElement('canvas');
+    const handInputCtx = handInputCanvas.getContext('2d');
+
+    const videoEl = document.getElementById('videoEl');
+    const canvas = document.getElementById('poseCanvas');
+    const ctx = canvas.getContext('2d');
     const statusLine = document.getElementById('statusLine');
     const flipLabel = document.getElementById('flipLabel');
     const clinicalFocusSelect = document.getElementById('clinicalFocusSelect');
 
     // Two-Color Joint Palette
-// ... existing code ... -->
+    const MAJOR_COLOR = '#10b981';
+    const NORMAL_COLOR = '#38bdf8';
+
+    // Full 21-point Hand Anatomical Connections
+    const HAND_CONNECTIONS = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [0, 9], [9, 10], [10, 11], [11, 12],
+      [0, 13], [13, 14], [14, 15], [15, 16],
+      [0, 17], [17, 18], [18, 19], [19, 20],
+      [5, 9], [9, 13], [13, 17]
+    ];
+
+    function setStatus(msg) {
+      statusLine.innerHTML = msg;
+    }
+
     function updateFlipLabel() {
       flipLabel.textContent = 'Camera: ' + (facingMode === 'environment' ? 'Rear' : 'Front');
     }
@@ -339,7 +371,6 @@
       updateLiveDeviationBanner([]);
     }
 
-    // Record and debounce clinical movement flags so transient jitter isn't over-reported
     function registerDeviationFlag(key, label, detail, severity = 'warn') {
       if (!peakMetrics.detectedFlags[key]) {
         peakMetrics.detectedFlags[key] = { label, detail, severity, frames: 0 };
@@ -350,7 +381,24 @@
     }
 
     function updateLiveDeviationBanner(activeFrameFlags) {
-// ... existing code ... -->
+      const banner = document.getElementById('deviationAlertOverlay');
+      const titleEl = document.getElementById('deviationAlertTitle');
+      const countEl = document.getElementById('deviationAlertCount');
+      const detailEl = document.getElementById('deviationAlertDetail');
+      const dotEl = document.getElementById('deviationAlertDot');
+
+      if (!activeFrameFlags || activeFrameFlags.length === 0) {
+        banner.classList.add('hidden');
+        return;
+      }
+
+      const primary = activeFrameFlags[0];
+      const isCritical = activeFrameFlags.some(f => f.severity === 'critical');
+
+      banner.classList.remove('hidden');
+      banner.classList.toggle('border-rose-500/70', isCritical);
+      banner.classList.toggle('border-amber-500/60', !isCritical);
+
       dotEl.className = `w-2.5 h-2.5 rounded-full mt-1 shrink-0 animate-ping ${isCritical ? 'bg-rose-500' : 'bg-amber-400'}`;
       titleEl.className = `text-[11px] font-extrabold uppercase tracking-wider ${isCritical ? 'text-rose-400' : 'text-amber-400'}`;
       titleEl.textContent = primary.label;
@@ -369,7 +417,6 @@
       document.getElementById('metric2Value').textContent = '--';
       document.getElementById('metric3Value').textContent = 'Tracking...';
 
-      // Populate Quick Clinical Task Chips
       const chipContainer = document.getElementById('quickTaskChips');
       chipContainer.innerHTML = cfg.chips.map(chip => `
         <button type="button" data-task="${chip}" class="preset-task px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors shrink-0">
@@ -386,7 +433,6 @@
       resetPeakMetrics();
     }
 
-    // Initialize default mode UI
     applyClinicalModeUI('posture');
 
     clinicalFocusSelect.addEventListener('change', (e) => {
@@ -399,8 +445,368 @@
       setStatus('Peak ROM &amp; baseline metrics reset for new trial.');
     });
 
-    // Helper: Midpoint between two landmarks
-// ... existing code ... -->
+    function midPoint(a, b) {
+      return {
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        visibility: Math.min(a.visibility || 1, b.visibility || 1)
+      };
+    }
+
+    function dist2D(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    function calcAngle(A, B, C) {
+      if (!A || !B || !C) return 180;
+      const AB = { x: A.x - B.x, y: A.y - B.y };
+      const CB = { x: C.x - B.x, y: C.y - B.y };
+      const dot = AB.x * CB.x + AB.y * CB.y;
+      const magAB = Math.hypot(AB.x, AB.y);
+      const magCB = Math.hypot(CB.x, CB.y);
+      if (magAB === 0 || magCB === 0) return 180;
+      const cosAngle = Math.max(-1, Math.min(1, dot / (magAB * magCB)));
+      return (Math.acos(cosAngle) * 180) / Math.PI;
+    }
+
+    function cubicBezierPoint(p0, p1, p2, p3, t) {
+      const u = 1 - t;
+      const tt = t * t;
+      const uu = u * u;
+      const uuu = uu * u;
+      const ttt = tt * t;
+      return {
+        x: uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+        y: uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y
+      };
+    }
+
+    function drawBone(p1, p2, color = 'rgba(255, 255, 255, 0.85)', width = 3) {
+      if (!p1 || !p2) return;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    function drawJoint(pt, radius, fillColor, strokeColor = '#ffffff', strokeWidth = 1.5) {
+      if (!pt) return;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      if (strokeWidth > 0) {
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = strokeWidth;
+        ctx.stroke();
+      }
+    }
+
+    function drawVertebra(pt, angleRad, width, height, fillColor) {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(angleRad);
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(-width / 2, -height / 2, width, height, height * 0.42);
+      } else {
+        ctx.rect(-width / 2, -height / 2, width, height);
+      }
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawAngleTag(pt, text, accentColor = '#38bdf8') {
+      if (!pt) return;
+      ctx.save();
+      ctx.font = '700 11px Inter, sans-serif';
+      const padX = 6;
+      const w = ctx.measureText(text).width + padX * 2;
+      const h = 18;
+      const x = pt.x + 10;
+      const y = pt.y - 18;
+
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, 5);
+      else ctx.rect(x, y, w, h);
+      ctx.fill();
+
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f4f4f5';
+      ctx.fillText(text, x + padX, y + 13);
+      ctx.restore();
+    }
+
+    // Initialize isolated MediaPipe Hands worker iframe with timeout fallback so it never blocks camera startup
+    function initIsolatedHandEngine() {
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+
+        // Never allow hand engine initialization to stall camera access
+        setTimeout(finish, 3500);
+
+        try {
+          const iframe = document.createElement('iframe');
+          iframe.style.display = 'none';
+          document.body.appendChild(iframe);
+          handWorkerFrame = iframe;
+
+          const doc = iframe.contentWindow.document;
+          doc.open();
+          doc.write(`
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"><\/script>
+            </head>
+            <body>
+              <script>
+                try {
+                  const hands = new Hands({
+                    locateFile: (file) => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + file
+                  });
+                  hands.setOptions({
+                    maxNumHands: 2,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                  });
+                  hands.onResults((results) => {
+                    window.parent.postMessage({
+                      type: 'HAND_RESULTS',
+                      multiHandLandmarks: results.multiHandLandmarks || [],
+                      multiHandedness: results.multiHandedness || []
+                    }, '*');
+                  });
+                  window.addEventListener('message', async (e) => {
+                    if (e.data && e.data.type === 'PROCESS_HANDS') {
+                      try {
+                        await hands.send({ image: e.data.bitmap });
+                        if (e.data.bitmap && e.data.bitmap.close) e.data.bitmap.close();
+                      } catch (err) {
+                        window.parent.postMessage({ type: 'HAND_ERROR' }, '*');
+                      }
+                    }
+                  });
+                  window.parent.postMessage({ type: 'HAND_READY' }, '*');
+                } catch (err) {
+                  window.parent.postMessage({ type: 'HAND_ERROR' }, '*');
+                }
+              <\/script>
+            </body>
+            </html>
+          `);
+          doc.close();
+
+          window.addEventListener('message', (e) => {
+            if (!e.data) return;
+            if (e.data.type === 'HAND_READY') {
+              handEngineReady = true;
+              finish();
+            } else if (e.data.type === 'HAND_RESULTS') {
+              latestHandResults = {
+                multiHandLandmarks: e.data.multiHandLandmarks,
+                multiHandedness: e.data.multiHandedness
+              };
+              isProcessingHands = false;
+            } else if (e.data.type === 'HAND_ERROR') {
+              isProcessingHands = false;
+              finish();
+            }
+          });
+        } catch (err) {
+          finish();
+        }
+      });
+    }
+
+    // Request camera FIRST inside the user click gesture so browsers never block permissions
+    async function connectAndStart() {
+      const btnStart = document.getElementById('btnStart');
+      btnStart.disabled = true;
+
+      const cameraOpened = await initCamera();
+      if (!cameraOpened) {
+        btnStart.disabled = false;
+        return;
+      }
+
+      try {
+        setStatus('Camera connected — loading AI Pose &amp; Hand tracking models...');
+        if (typeof Pose !== 'undefined' && !pose) {
+          pose = new Pose({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+          });
+
+          pose.setOptions({
+            modelComplexity: 1,
+            smoothLandmarks: true,
+            enableSegmentation: false,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+          });
+
+          pose.onResults((results) => {
+            latestPoseResults = results;
+            isProcessingPose = false;
+          });
+        }
+
+        if (!handEngineReady) {
+          await initIsolatedHandEngine();
+        }
+
+        setStatus('<span class="text-emerald-400 font-semibold">Clinical Tracking Active</span> — Select assessment mode above');
+      } catch (err) {
+        console.warn('AI engine initialization warning:', err);
+        setStatus('<span class="text-amber-400 font-semibold">Camera Active</span> (Running in video fallback mode)');
+      }
+    }
+
+    async function initCamera() {
+      if (animationFrameId) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setStatus('<span class="text-rose-400 font-semibold">Camera Unavailable:</span> Browser blocked camera API (requires HTTPS or camera permission in iframe).');
+        return false;
+      }
+
+      setStatus('Requesting camera permission...');
+
+      // Progressive fallback constraint cascade so desktop webcams, laptops, and mobile cameras all connect
+      const constraintProfiles = [
+        { video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: facingMode }, audio: false },
+        { video: true, audio: false }
+      ];
+
+      let lastErr = null;
+      for (const constraints of constraintProfiles) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (stream) break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!stream) {
+        const reason = lastErr && lastErr.name === 'NotAllowedError'
+          ? 'Camera permission denied. Please allow camera access in your browser site settings.'
+          : lastErr && lastErr.name === 'NotFoundError'
+          ? 'No camera device detected on this system.'
+          : (lastErr ? lastErr.message : 'Unable to access video stream.');
+        setStatus('<span class="text-rose-400 font-semibold">Camera Error:</span> ' + reason);
+        return false;
+      }
+
+      try {
+        videoEl.srcObject = stream;
+        await videoEl.play();
+
+        const setupCanvasDimensions = () => {
+          const vw = videoEl.videoWidth || 640;
+          const vh = videoEl.videoHeight || 480;
+          canvas.width = vw;
+          canvas.height = vh;
+          handInputCanvas.width = vw;
+          handInputCanvas.height = vh;
+        };
+
+        if (videoEl.readyState >= 1) {
+          setupCanvasDimensions();
+        } else {
+          await new Promise((resolve) => {
+            videoEl.onloadedmetadata = () => {
+              setupCanvasDimensions();
+              resolve();
+            };
+          });
+        }
+
+        startProcessing();
+
+        document.getElementById('btnStart').style.display = 'none';
+        document.getElementById('btnFlipCamera').disabled = false;
+        document.getElementById('btnMirror').disabled = false;
+        document.getElementById('btnZeroBaseline').disabled = false;
+        document.getElementById('btnRecord').disabled = false;
+        updateFlipLabel();
+        return true;
+      } catch (err) {
+        setStatus('<span class="text-rose-400 font-semibold">Video Stream Error:</span> ' + err.message);
+        return false;
+      }
+    }
+
+    function startProcessing() {
+      const renderLoop = async () => {
+        if (!stream || videoEl.ended) return;
+
+        if (videoEl.readyState >= 2) {
+          if (!isProcessingPose && pose) {
+            isProcessingPose = true;
+            pose.send({ image: videoEl }).catch(() => { isProcessingPose = false; });
+          }
+
+          if (!isProcessingHands && handEngineReady && handWorkerFrame && typeof createImageBitmap === 'function') {
+            isProcessingHands = true;
+            try {
+              handInputCtx.drawImage(videoEl, 0, 0, handInputCanvas.width, handInputCanvas.height);
+              const bitmap = await createImageBitmap(handInputCanvas);
+              handWorkerFrame.contentWindow.postMessage({ type: 'PROCESS_HANDS', bitmap }, '*', [bitmap]);
+            } catch (e) {
+              isProcessingHands = false;
+            }
+          }
+
+          drawAnatomicalFrame();
+        }
+
+        animationFrameId = requestAnimationFrame(renderLoop);
+      };
+      animationFrameId = requestAnimationFrame(renderLoop);
+    }
+
+    function drawAnatomicalFrame() {
+      ctx.save();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (isMirrored) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.18)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
       const lm = latestPoseResults && latestPoseResults.poseLandmarks;
       const activeHands = (latestHandResults && latestHandResults.multiHandLandmarks) ? latestHandResults.multiHandLandmarks : [];
       const activeFrameFlags = [];
@@ -411,7 +817,107 @@
         trunkFlex: null,
         shoulderTilt: null,
         lShoulderFlex: null,
-// ... existing code ... -->
+        rShoulderFlex: null,
+        lElbowFlex: null,
+        rElbowFlex: null,
+        lKneeFlex: null,
+        rKneeFlex: null,
+        comSwayPct: null,
+        indexMcpFlex: null,
+        indexPipFlex: null,
+        pinchRatio: null,
+        flags: []
+      };
+
+      const mappedHands = activeHands.map(handLm =>
+        handLm.map(pt => ({
+          x: pt.x * canvas.width,
+          y: pt.y * canvas.height,
+          z: pt.z || 0
+        }))
+      );
+
+      if (lm) {
+        const toPt = (idx) => ({
+          x: lm[idx].x * canvas.width,
+          y: lm[idx].y * canvas.height,
+          z: lm[idx].z || 0,
+          visibility: lm[idx].visibility || 0
+        });
+
+        const nose = toPt(0);
+        const lEar = toPt(7);
+        const rEar = toPt(8);
+        const lShoulder = toPt(11);
+        const rShoulder = toPt(12);
+        const lElbow = toPt(13);
+        const rElbow = toPt(14);
+        let lWrist = toPt(15);
+        let rWrist = toPt(16);
+        const lHip = toPt(23);
+        const rHip = toPt(24);
+        const lKnee = toPt(25);
+        const rKnee = toPt(26);
+        const lAnkle = toPt(27);
+        const rAnkle = toPt(28);
+        const lHeel = toPt(29);
+        const rHeel = toPt(30);
+        const lFootIndex = toPt(31);
+        const rFootIndex = toPt(32);
+
+        // Snap Pose Wrists to Precision 21-Point Hand Wrist when nearby
+        mappedHands.forEach(hPts => {
+          const hWrist = hPts[0];
+          const dLeft = dist2D(hWrist, lWrist);
+          const dRight = dist2D(hWrist, rWrist);
+          if (dLeft < 65 && dLeft <= dRight) lWrist = hWrist;
+          else if (dRight < 65) rWrist = hWrist;
+        });
+
+        const earMid = midPoint(lEar, rEar);
+        const shoulderMid = midPoint(lShoulder, rShoulder);
+        const hipMid = midPoint(lHip, rHip);
+        const torsoHeight = Math.max(20, dist2D(shoulderMid, hipMid));
+        const shoulderWidth = Math.max(20, dist2D(lShoulder, rShoulder));
+
+        // 24-Vertebrae Anatomical Spine Curve (C1 to L5)
+        const c1Top = {
+          x: earMid.x * 0.65 + shoulderMid.x * 0.35,
+          y: earMid.y * 0.65 + shoulderMid.y * 0.35
+        };
+        const ctrlUpper = {
+          x: shoulderMid.x + (earMid.x - shoulderMid.x) * 0.25,
+          y: shoulderMid.y + (hipMid.y - shoulderMid.y) * 0.28
+        };
+        const ctrlLower = {
+          x: hipMid.x - (shoulderMid.x - hipMid.x) * 0.15,
+          y: hipMid.y - (hipMid.y - shoulderMid.y) * 0.32
+        };
+
+        const spinePoints = [];
+        const totalVertebrae = 24;
+        for (let i = 0; i < totalVertebrae; i++) {
+          const t = i / (totalVertebrae - 1);
+          spinePoints.push(cubicBezierPoint(c1Top, ctrlUpper, ctrlLower, hipMid, t));
+        }
+
+        // Draw Spinal Canal Line & Individual Vertebrae
+        for (let i = 0; i < spinePoints.length - 1; i++) {
+          drawBone(spinePoints[i], spinePoints[i + 1], 'rgba(56, 189, 248, 0.55)', 2.5);
+        }
+        for (let i = 0; i < spinePoints.length; i++) {
+          const prev = spinePoints[Math.max(0, i - 1)];
+          const next = spinePoints[Math.min(spinePoints.length - 1, i + 1)];
+          const tangent = Math.atan2(next.y - prev.y, next.x - prev.x) + Math.PI / 2;
+          const vScale = 0.75 + (i / totalVertebrae) * 0.55;
+          drawVertebra(spinePoints[i], tangent, 12 * vScale, 5.5 * vScale, i % 6 === 0 ? MAJOR_COLOR : NORMAL_COLOR);
+        }
+
+        // Draw Shoulder & Pelvic Girdles + Limbs
+        drawBone(lShoulder, rShoulder, 'rgba(16, 185, 129, 0.85)', 3.5);
+        drawBone(lHip, rHip, 'rgba(16, 185, 129, 0.85)', 3.5);
+        drawBone(lShoulder, lElbow);
+        drawBone(lElbow, lWrist);
         drawBone(rShoulder, rElbow);
         drawBone(rElbow, rWrist);
 
@@ -531,4 +1037,218 @@
 
       // 21-Joint Hand Goniometry
       if (mappedHands.length > 0) {
-// ... existing code ... -->
+        mappedHands.forEach((hPts, idx) => {
+          HAND_CONNECTIONS.forEach(([a, b]) => {
+            drawBone(hPts[a], hPts[b], 'rgba(56, 189, 248, 0.85)', 2);
+          });
+
+          hPts.forEach((pt, jIdx) => {
+            const isMajorHandJoint = [0, 1, 5, 9, 13, 17].includes(jIdx);
+            drawJoint(pt, isMajorHandJoint ? 4.5 : 3, isMajorHandJoint ? MAJOR_COLOR : NORMAL_COLOR, '#ffffff', 1);
+          });
+
+          const palmSpan = Math.max(15, dist2D(hPts[0], hPts[9]));
+          const indexMcpFlex = Math.round(180 - calcAngle(hPts[0], hPts[5], hPts[6]));
+          const indexPipFlex = Math.round(180 - calcAngle(hPts[5], hPts[6], hPts[7]));
+          const thumbOppDeg = Math.round(calcAngle(hPts[5], hPts[0], hPts[4]));
+          const pinchRatio = +(dist2D(hPts[4], hPts[8]) / palmSpan).toFixed(2);
+
+          peakMetrics.maxIndexMcpFlex = Math.max(peakMetrics.maxIndexMcpFlex, indexMcpFlex);
+          peakMetrics.maxIndexPipFlex = Math.max(peakMetrics.maxIndexPipFlex, indexPipFlex);
+          peakMetrics.minPinchRatio = Math.min(peakMetrics.minPinchRatio, pinchRatio);
+          peakMetrics.maxPinchRatio = Math.max(peakMetrics.maxPinchRatio, pinchRatio);
+
+          if (idx === 0) {
+            frameTelemetry.indexMcpFlex = indexMcpFlex;
+            frameTelemetry.indexPipFlex = indexPipFlex;
+            frameTelemetry.pinchRatio = pinchRatio;
+          }
+
+          if (currentMode === 'hand_rom') {
+            drawAngleTag(hPts[6], `PIP: ${indexPipFlex}°`, NORMAL_COLOR);
+            drawAngleTag(hPts[4], `Pinch: ${pinchRatio}x`, MAJOR_COLOR);
+            document.getElementById('metric1Value').textContent = `${indexMcpFlex}° / ${indexPipFlex}°`;
+            document.getElementById('metric2Value').textContent = `${thumbOppDeg}°`;
+            document.getElementById('metric3Value').textContent = pinchRatio < 0.25 ? 'Tip-to-Tip Pinch' : `Aperture ${pinchRatio}x`;
+            document.getElementById('metric3Value').className = 'text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate';
+          }
+        });
+      } else if (currentMode === 'hand_rom') {
+        document.getElementById('metric3Value').textContent = 'Show Hand(s) in Frame';
+      }
+
+      frameTelemetry.flags = activeFrameFlags.map(f => f.label);
+      if (isRecording) {
+        recordedTelemetry.push(frameTelemetry);
+      }
+
+      updateLiveDeviationBanner(activeFrameFlags);
+      ctx.restore();
+    }
+
+    // Recording & Post-Trial SOAP Documentation Logic
+    function toggleRecording() {
+      if (!isRecording) {
+        startAssessmentRecording();
+      } else {
+        stopAssessmentRecording();
+      }
+    }
+
+    function startAssessmentRecording() {
+      recordedChunks = [];
+      recordedTelemetry = [];
+      resetPeakMetrics();
+
+      try {
+        const canvasStream = canvas.captureStream(30);
+        const mimeOptions = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+        const supportedMime = mimeOptions.find(m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || '';
+
+        mediaRecorder = supportedMime
+          ? new MediaRecorder(canvasStream, { mimeType: supportedMime })
+          : new MediaRecorder(canvasStream);
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = () => {
+          buildClinicalReviewPanel();
+        };
+
+        mediaRecorder.start(250);
+        isRecording = true;
+        recordingStartTime = Date.now();
+
+        document.getElementById('recordingBadge').classList.remove('hidden');
+        document.getElementById('recLabel').textContent = 'Stop & Generate SOAP';
+        document.getElementById('recDot').classList.add('animate-ping');
+
+        recordingTimerInterval = setInterval(() => {
+          const elapsedSec = Math.floor((Date.now() - recordingStartTime) / 1000);
+          const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+          const secs = String(elapsedSec % 60).padStart(2, '0');
+          document.getElementById('recordingTimer').textContent = `REC ${mins}:${secs}`;
+        }, 500);
+      } catch (err) {
+        setStatus('<span class="text-rose-400">Recording Error:</span> ' + err.message);
+      }
+    }
+
+    function stopAssessmentRecording() {
+      isRecording = false;
+      clearInterval(recordingTimerInterval);
+      document.getElementById('recordingBadge').classList.add('hidden');
+      document.getElementById('recLabel').textContent = 'Record Assessment';
+      document.getElementById('recDot').classList.remove('animate-ping');
+
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+    }
+
+    function buildClinicalReviewPanel() {
+      const reviewPanel = document.getElementById('reviewPanel');
+      const replayVideo = document.getElementById('replayVideo');
+      const feedbackContent = document.getElementById('aiFeedbackContent');
+      const taskName = document.getElementById('taskInput').value.trim() || CLINICAL_MODES[currentMode].badge;
+      const durationSec = Math.max(1, Math.round((Date.now() - recordingStartTime) / 1000));
+
+      document.getElementById('reviewExerciseTitle').textContent = taskName;
+      document.getElementById('biomechSummaryBadge').textContent = `${durationSec}s Trial • ${recordedTelemetry.length} Frames`;
+
+      if (replayObjectUrl) URL.revokeObjectURL(replayObjectUrl);
+      const blob = new Blob(recordedChunks, { type: recordedChunks[0]?.type || 'video/webm' });
+      replayObjectUrl = URL.createObjectURL(blob);
+      replayVideo.src = replayObjectUrl;
+
+      const significantFlags = Object.values(peakMetrics.detectedFlags)
+        .filter(f => f.frames >= 4)
+        .sort((a, b) => b.frames - a.frames);
+
+      const objectiveMetricsLine = currentMode === 'posture'
+        ? `Peak trunk flexion ${peakMetrics.maxTrunkFlex}°, peak shoulder tilt ${peakMetrics.maxShoulderTilt}°, max cervical protraction offset ${peakMetrics.maxForwardHeadPct}%.`
+        : currentMode === 'hand_rom'
+        ? `Peak Index MCP flexion ${peakMetrics.maxIndexMcpFlex}°, PIP flexion ${peakMetrics.maxIndexPipFlex}°, pinch aperture range ${peakMetrics.minPinchRatio === 999 ? 'N/A' : peakMetrics.minPinchRatio + 'x'} to ${peakMetrics.maxPinchRatio}x palm span.`
+        : currentMode === 'ue_adl'
+        ? `Peak shoulder flexion L ${peakMetrics.maxLShoulder}° / R ${peakMetrics.maxRShoulder}°, peak elbow flexion L ${peakMetrics.maxLElbow}° / R ${peakMetrics.maxRElbow}°, trunk lean ${peakMetrics.maxTrunkFlex}°. `
+        : `Minimum knee flexion angle L ${peakMetrics.minLKneeFlex}° / R ${peakMetrics.minRKneeFlex}°, peak CoM lateral sway ${peakMetrics.maxComSway}%, completed ${peakMetrics.stsCount} sit-to-stand cycle(s).`;
+
+      const deviationsText = significantFlags.length > 0
+        ? significantFlags.map(f => `${f.label} (${f.detail})`).join('; ')
+        : 'No sustained compensatory deviations or movement asymmetries observed.';
+
+      const assessmentText = significantFlags.length > 0
+        ? `Client demonstrated functional task completion with ${significantFlags.length} compensatory pattern(s) requiring tactile/verbal cueing for proximal stability and neuromuscular efficiency.`
+        : `Client demonstrated controlled, symmetrical joint kinematics and intact postural alignment throughout the ${durationSec}-second functional assessment.`;
+
+      const planText = significantFlags.length > 0
+        ? `Continue targeted therapeutic exercise addressing ${significantFlags[0].label.toLowerCase()}, re-assess active ROM and ergonomic positioning next session.`
+        : `Progress functional activity complexity and endurance parameters in next OTD treatment session.`;
+
+      lastGeneratedSoapText = `S: Client participated in ${taskName} motion capture assessment (${CLINICAL_MODES[currentMode].badge}).\nO: ${objectiveMetricsLine} Observed deviations: ${deviationsText}\nA: ${assessmentText}\nP: ${planText}`;
+
+      feedbackContent.innerHTML = `
+        <div class="p-3 rounded-lg bg-zinc-900/90 border border-zinc-800">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 block mb-1">S — Subjective</span>
+          <p>Client participated in <strong>${taskName}</strong> biomechanical evaluation (${CLINICAL_MODES[currentMode].badge}).</p>
+        </div>
+        <div class="p-3 rounded-lg bg-zinc-900/90 border border-zinc-800">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-400 block mb-1">O — Objective Goniometry</span>
+          <p>${objectiveMetricsLine}</p>
+          <p class="mt-1.5 text-amber-300/90"><strong>Movement Flags:</strong> ${deviationsText}</p>
+        </div>
+        <div class="p-3 rounded-lg bg-zinc-900/90 border border-zinc-800">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-purple-400 block mb-1">A — Assessment</span>
+          <p>${assessmentText}</p>
+        </div>
+        <div class="p-3 rounded-lg bg-zinc-900/90 border border-zinc-800">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 block mb-1">P — Plan</span>
+          <p>${planText}</p>
+        </div>
+      `;
+
+      reviewPanel.classList.remove('hidden');
+      reviewPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    // Button Event Listeners
+    document.getElementById('btnStart').addEventListener('click', connectAndStart);
+
+    document.getElementById('btnFlipCamera').addEventListener('click', async () => {
+      facingMode = facingMode === 'environment' ? 'user' : 'environment';
+      isMirrored = facingMode === 'user';
+      document.getElementById('btnMirror').textContent = isMirrored ? 'Mirror On' : 'Mirror Off';
+      updateFlipLabel();
+      await initCamera();
+    });
+
+    document.getElementById('btnMirror').addEventListener('click', () => {
+      isMirrored = !isMirrored;
+      document.getElementById('btnMirror').textContent = isMirrored ? 'Mirror On' : 'Mirror Off';
+    });
+
+    document.getElementById('btnRecord').addEventListener('click', toggleRecording);
+
+    document.getElementById('btnCloseReview').addEventListener('click', () => {
+      document.getElementById('reviewPanel').classList.add('hidden');
+    });
+
+    document.getElementById('btnCopySoap').addEventListener('click', () => {
+      if (!lastGeneratedSoapText) return;
+      const tempArea = document.createElement('textarea');
+      tempArea.value = lastGeneratedSoapText;
+      document.body.appendChild(tempArea);
+      tempArea.select();
+      document.execCommand('copy');
+      document.body.removeChild(tempArea);
+
+      const copyBtn = document.getElementById('btnCopySoap');
+      const orig = copyBtn.textContent;
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = orig; }, 1800);
+    });
+  </script>
+</body>
+</html>
