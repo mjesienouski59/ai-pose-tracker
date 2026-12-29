@@ -276,6 +276,16 @@
     let currentReportFormat = 'soap';
     let comTrajectory = [];
     let lastComState = null;
+
+    // AI Tracker State
+    let pose = null;
+    let handWorkerFrame = null;
+    let handEngineReady = false;
+    let latestPoseResults = null;
+    let latestHandResults = null;
+    let isProcessingPose = false;
+    let isProcessingHands = false;
+    let stream = null;
     let isMirrored = false;
     let facingMode = 'environment';
     let animationFrameId = null;
