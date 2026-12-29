@@ -75,6 +75,7 @@
           <option value="hand_rom">2. Hand &amp; Finger Goniometry (ROM)</option>
           <option value="ue_adl">3. Upper Extremity Reach &amp; ADL</option>
           <option value="transfers">4. Sit-to-Stand &amp; Balance CoM</option>
+          <option value="kinematics">5. Cartesian Velocity &amp; Trajectory (ISBS)</option>
         </select>
         <svg class="w-4 h-4 text-zinc-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
@@ -183,20 +184,39 @@
       </div>
 
       <!-- Recorded Skeleton Replay Video -->
-      <div class="rounded-xl overflow-hidden border border-zinc-800 bg-black mb-4">
+      <div class="rounded-xl overflow-hidden border border-zinc-800 bg-black mb-2">
         <video id="replayVideo" controls playsinline loop class="w-full h-auto block"></video>
       </div>
 
-      <!-- Clinical Findings & SOAP Note Output -->
+      <!-- Slow-Motion & Frame-by-Frame Controls (VanWye & Hoover, 2018) -->
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4 bg-zinc-950/70 border border-zinc-800/80 rounded-xl px-3 py-2">
+        <div class="flex items-center gap-1.5">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-zinc-500 mr-1">Speed:</span>
+          <button type="button" data-speed="0.25" class="speed-btn px-2 py-1 rounded-lg text-[10px] font-bold bg-zinc-800 text-zinc-300 hover:bg-zinc-700">0.25x</button>
+          <button type="button" data-speed="0.5" class="speed-btn px-2 py-1 rounded-lg text-[10px] font-bold bg-zinc-800 text-zinc-300 hover:bg-zinc-700">0.5x</button>
+          <button type="button" data-speed="1" class="speed-btn px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 text-white">1x</button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="btnPrevFrame" class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-zinc-800 text-zinc-200 hover:bg-zinc-700">◀ -1 Frame</button>
+          <button type="button" id="btnNextFrame" class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-zinc-800 text-zinc-200 hover:bg-zinc-700">+1 Frame ▶</button>
+          <button type="button" id="btnExportCsv" class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30 hover:bg-sky-500/25">Export CSV (X,Y,t)</button>
+        </div>
+      </div>
+
+      <!-- Clinical Findings & Multi-Discipline Report Output -->
       <div class="bg-zinc-950/90 border border-zinc-800/90 rounded-xl p-4">
-        <div class="flex items-center justify-between mb-2.5">
-          <span class="text-[11px] font-extrabold uppercase tracking-widest text-sky-400">Objective Biomechanics &amp; SOAP Documentation</span>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div class="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 p-1 rounded-xl">
+            <button type="button" data-report="soap" class="report-tab px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider bg-emerald-600 text-white">SOAP (PT/OT)</button>
+            <button type="button" data-report="biomech" class="report-tab px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 hover:text-zinc-200">Biomechanics / Coach</button>
+            <button type="button" data-report="sos" class="report-tab px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 hover:text-zinc-200">Qualitative SOS</button>
+          </div>
           <span id="biomechSummaryBadge" class="text-[10px] font-semibold text-zinc-400"></span>
         </div>
 
         <div id="aiLoadingState" class="hidden flex items-center gap-3 py-4 text-xs text-zinc-400">
           <div class="w-4 h-4 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
-          <span>Compiling joint goniometry, compensatory patterns, and SOAP documentation...</span>
+          <span>Compiling joint goniometry, Cartesian kinematics, and structured report...</span>
         </div>
 
         <div id="aiFeedbackContent" class="space-y-3 text-xs sm:text-sm text-zinc-300 leading-relaxed"></div>
@@ -242,20 +262,20 @@
         m2: 'CoM Lateral Sway',
         m3: 'Transfer Phase',
         chips: ['Sit-to-Stand Transfer', 'Dynamic Standing Balance', 'Floor-to-Waist Lift']
+      },
+      kinematics: {
+        badge: 'Cartesian Kinematics (ISBS)',
+        m1: 'CoM Velocity',
+        m2: 'Peak Acceleration',
+        m3: 'Velocity Zone',
+        chips: ['Olympic Snatch Pull', 'Vertical Jump Velocity', 'High-Speed Gait']
       }
     };
 
     let currentMode = 'posture';
-
-    // AI Tracker State
-    let pose = null;
-    let handWorkerFrame = null;
-    let handEngineReady = false;
-    let latestPoseResults = null;
-    let latestHandResults = null;
-    let isProcessingPose = false;
-    let isProcessingHands = false;
-    let stream = null;
+    let currentReportFormat = 'soap';
+    let comTrajectory = [];
+    let lastComState = null;
     let isMirrored = false;
     let facingMode = 'environment';
     let animationFrameId = null;
@@ -282,6 +302,8 @@
       maxComSway: 0,
       stsCount: 0,
       wasSeated: false,
+      peakVelocityPxS: 0,
+      peakAccelPxS2: 0,
       detectedFlags: {}
     };
 
@@ -350,8 +372,12 @@
         maxComSway: 0,
         stsCount: 0,
         wasSeated: false,
+        peakVelocityPxS: 0,
+        peakAccelPxS2: 0,
         detectedFlags: {}
       };
+      comTrajectory = [];
+      lastComState = null;
       updateLiveDeviationBanner([]);
     }
 
@@ -856,76 +882,101 @@
         const comSwayPx = Math.abs(midHip.x - midAnkle.x);
         const comSwayPct = Math.round((comSwayPx / Math.max(1, w)) * 100);
 
-        // Update Peak Metrics
+        // Cartesian CoM [X, Y, t], Velocity & Acceleration (normalized & px/s)
+        const nowTs = performance.now();
+        let comVelPxS = 0;
+        let comAccelPxS2 = 0;
+        if (lastComState) {
+          const dt = Math.max(0.008, (nowTs - lastComState.t) / 1000);
+          const dx = midHip.x - lastComState.x;
+          const dy = lastComState.y - midHip.y; // Invert Y so upward is positive Cartesian +Y
+          comVelPxS = Math.round(Math.hypot(dx, dy) / dt);
+          comAccelPxS2 = Math.round((comVelPxS - lastComState.v) / dt);
+          if (comVelPxS < 5000) {
+            peakMetrics.peakVelocityPxS = Math.max(peakMetrics.peakVelocityPxS, comVelPxS);
+            peakMetrics.peakAccelPxS2 = Math.max(peakMetrics.peakAccelPxS2, Math.abs(comAccelPxS2));
+          }
+        }
+        lastComState = { x: midHip.x, y: midHip.y, t: nowTs, v: comVelPxS };
+
+        // Record & draw CoM trajectory trail when in Kinematics mode
+        if (currentMode === 'kinematics') {
+          comTrajectory.push({ x: midHip.x, y: midHip.y });
+          if (comTrajectory.length > 60) comTrajectory.shift();
+          if (comTrajectory.length > 1) {
+            ctx.beginPath();
+            ctx.moveTo(comTrajectory[0].x, comTrajectory[0].y);
+            for (let i = 1; i < comTrajectory.length; i++) {
+              ctx.lineTo(comTrajectory[i].x, comTrajectory[i].y);
+            }
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+          }
+        }
+
+        // Track Peak Metrics & Real-Time Clinical Status
         peakMetrics.maxTrunkFlex = Math.max(peakMetrics.maxTrunkFlex, trunkFlexDeg);
         peakMetrics.maxShoulderTilt = Math.max(peakMetrics.maxShoulderTilt, shoulderTiltDeg);
         peakMetrics.maxLShoulder = Math.max(peakMetrics.maxLShoulder, lShoulderFlex);
         peakMetrics.maxRShoulder = Math.max(peakMetrics.maxRShoulder, rShoulderFlex);
         peakMetrics.maxLElbow = Math.max(peakMetrics.maxLElbow, lElbowFlex);
         peakMetrics.maxRElbow = Math.max(peakMetrics.maxRElbow, rElbowFlex);
-        peakMetrics.minLKneeFlex = Math.min(peakMetrics.minLKneeFlex, lKneeAngle);
-        peakMetrics.minRKneeFlex = Math.min(peakMetrics.minRKneeFlex, rKneeAngle);
         peakMetrics.minKneeFlex = Math.min(peakMetrics.minKneeFlex, avgKneeAngle);
         peakMetrics.maxComSway = Math.max(peakMetrics.maxComSway, comSwayPct);
 
-        // Sit-to-Stand Phase Counter
-        if (avgKneeAngle < 120) {
-          peakMetrics.wasSeated = true;
-        } else if (peakMetrics.wasSeated && avgKneeAngle > 155) {
-          peakMetrics.stsCount += 1;
-          peakMetrics.wasSeated = false;
-        }
-
-        // Update Live HUD & Flags based on Mode
         const m3El = document.getElementById('metric3Value');
 
         if (currentMode === 'posture') {
-          const aligned = trunkFlexDeg <= 15 && shoulderTiltDeg <= 6;
-          m3El.textContent = aligned ? 'Neutral' : 'Deviation';
+          const aligned = trunkFlexDeg <= 15 && shoulderTiltDeg <= 8;
+          m3El.textContent = aligned ? 'Optimal Alignment' : 'Deviation Detected';
           m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${aligned ? 'text-emerald-400' : 'text-amber-400'}`;
-          drawAngleTag(midHip, `Trunk ${trunkFlexDeg}°`, aligned ? '#10b981' : '#f59e0b');
-
-          if (trunkFlexDeg > 18) {
-            const flag = { label: 'Forward Trunk Lean', detail: `Trunk flexion at ${trunkFlexDeg}° (>18°)`, severity: trunkFlexDeg > 30 ? 'critical' : 'warn' };
+          if (trunkFlexDeg > 15) {
+            const flag = { label: 'Forward Trunk Flexion', detail: `Trunk leaned ${trunkFlexDeg}°`, severity: trunkFlexDeg > 25 ? 'critical' : 'warn' };
             activeFrameFlags.push(flag);
-            registerDeviationFlag('trunk_lean', flag.label, flag.detail, flag.severity);
+            registerDeviationFlag('trunk_flex', flag.label, flag.detail, flag.severity);
           }
           if (shoulderTiltDeg > 8) {
-            const flag = { label: 'Shoulder Asymmetry', detail: `Lateral tilt at ${shoulderTiltDeg}° (>8°)`, severity: 'warn' };
+            const flag = { label: 'Shoulder Asymmetry', detail: `Tilt at ${shoulderTiltDeg}°`, severity: 'warn' };
             activeFrameFlags.push(flag);
             registerDeviationFlag('shoulder_tilt', flag.label, flag.detail, flag.severity);
           }
         } else if (currentMode === 'ue_adl') {
-          const asym = Math.abs(lShoulderFlex - rShoulderFlex);
-          peakMetrics.maxShoulderAsym = Math.max(peakMetrics.maxShoulderAsym, asym);
-          m3El.textContent = trunkFlexDeg > 15 ? `Lean ${trunkFlexDeg}°` : 'Stable';
-          m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${trunkFlexDeg > 15 ? 'text-amber-400' : 'text-emerald-400'}`;
-          drawAngleTag(lElbow, `${lElbowFlex}°`, '#38bdf8');
-          drawAngleTag(rElbow, `${rElbowFlex}°`, '#38bdf8');
-
-          if (trunkFlexDeg > 20) {
-            const flag = { label: 'Compensatory Trunk Lean', detail: `Using ${trunkFlexDeg}° trunk lean during UE reach`, severity: 'warn' };
+          const leanFlag = trunkFlexDeg > 18;
+          m3El.textContent = leanFlag ? `Compensatory Lean (${trunkFlexDeg}°)` : 'Clean Reach';
+          m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${leanFlag ? 'text-amber-400' : 'text-emerald-400'}`;
+          if (leanFlag) {
+            const flag = { label: 'Compensatory Trunk Lean', detail: `Lean at ${trunkFlexDeg}° during reach`, severity: 'warn' };
             activeFrameFlags.push(flag);
             registerDeviationFlag('ue_lean', flag.label, flag.detail, flag.severity);
           }
         } else if (currentMode === 'transfers') {
-          const phase = avgKneeAngle < 120 ? 'Seated / Flexed' : avgKneeAngle < 155 ? 'Mid-Transfer' : `Standing (${peakMetrics.stsCount})`;
-          m3El.textContent = phase;
-          m3El.className = 'text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate';
-          drawAngleTag(lKnee, `${lKneeAngle}°`, '#10b981');
-
-          const kneeAsym = Math.abs(lKneeAngle - rKneeAngle);
-          peakMetrics.maxKneeAsym = Math.max(peakMetrics.maxKneeAsym, kneeAsym);
+          const isSeated = avgKneeAngle < 120;
+          if (peakMetrics.wasSeated && !isSeated) {
+            peakMetrics.stsCount += 1;
+          }
+          peakMetrics.wasSeated = isSeated;
+          m3El.textContent = isSeated ? 'Seated / Flexed' : `Standing (${peakMetrics.stsCount} STS)`;
+          m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${comSwayPct > 12 ? 'text-rose-400' : 'text-emerald-400'}`;
           if (comSwayPct > 12) {
             const flag = { label: 'Excessive CoM Sway', detail: `Lateral sway at ${comSwayPct}%`, severity: 'critical' };
             activeFrameFlags.push(flag);
             registerDeviationFlag('com_sway', flag.label, flag.detail, flag.severity);
           }
+        } else if (currentMode === 'kinematics') {
+          const speedZone = comVelPxS > 450 ? 'High-Velocity' : comVelPxS > 150 ? 'Moderate' : 'Low / Static';
+          m3El.textContent = `${speedZone} (${comVelPxS} px/s)`;
+          m3El.className = `text-xs sm:text-sm font-extrabold mt-1 truncate ${comVelPxS > 450 ? 'text-rose-400' : 'text-sky-400'}`;
+          drawAngleTag(midHip, `X:${Math.round(midHip.x)} Y:${Math.round(h - midHip.y)}`, '#38bdf8');
         }
 
         if (isRecording) {
           recordedTelemetry.push({
             t: Date.now() - recordingStartTime,
+            comX: Math.round(midHip.x),
+            comY: Math.round(h - midHip.y),
+            comVelPxS,
+            comAccelPxS2,
             trunkFlexDeg,
             shoulderTiltDeg,
             lShoulderFlex,
@@ -1062,34 +1113,140 @@
 
       setTimeout(() => {
         loadingEl.classList.add('hidden');
-        const flags = Object.values(peakMetrics.detectedFlags);
-        const flagSummary = flags.length > 0
-          ? flags.map(f => `${f.label} (${f.detail})`).join('; ')
-          : 'No significant compensatory deviations flagged during trial.';
+        renderReviewReport();
+      }, 450);
+    }
 
-        const objectiveLine = currentMode === 'posture'
-          ? `Peak Trunk Flexion: ${peakMetrics.maxTrunkFlex}° | Peak Shoulder Tilt: ${peakMetrics.maxShoulderTilt}°`
-          : currentMode === 'hand_rom'
-          ? `Peak Index MCP/PIP Flexion: ${peakMetrics.maxIndexMcpFlex}°/${peakMetrics.maxIndexPipFlex}° | Pinch Ratio Range: ${peakMetrics.minPinchRatio === 999 ? '--' : peakMetrics.minPinchRatio}x – ${peakMetrics.maxPinchRatio}x`
-          : currentMode === 'ue_adl'
-          ? `Peak Shoulder Flex (L/R): ${peakMetrics.maxLShoulder}°/${peakMetrics.maxRShoulder}° | Elbow Flex (L/R): ${peakMetrics.maxLElbow}°/${peakMetrics.maxRElbow}° | Max Trunk Lean: ${peakMetrics.maxTrunkFlex}°`
-          : `Min Knee Angle: ${peakMetrics.minKneeFlex}° | Max CoM Sway: ${peakMetrics.maxComSway}% | STS Cycles: ${peakMetrics.stsCount}`;
+    function renderReviewReport() {
+      const contentEl = document.getElementById('aiFeedbackContent');
+      const taskName = document.getElementById('taskInput').value.trim() || CLINICAL_MODES[currentMode].badge;
+      const durationStr = formatDuration(Date.now() - recordingStartTime);
+      const flags = Object.values(peakMetrics.detectedFlags);
+      const flagSummary = flags.length > 0
+        ? flags.map(f => `${f.label} (${f.detail})`).join('; ')
+        : 'No significant compensatory deviations flagged during trial.';
 
+      const objectiveLine = currentMode === 'posture'
+        ? `Peak Trunk Flexion: ${peakMetrics.maxTrunkFlex}° | Peak Shoulder Tilt: ${peakMetrics.maxShoulderTilt}°`
+        : currentMode === 'hand_rom'
+        ? `Peak Index MCP/PIP Flexion: ${peakMetrics.maxIndexMcpFlex}°/${peakMetrics.maxIndexPipFlex}° | Pinch Ratio Range: ${peakMetrics.minPinchRatio === 999 ? '--' : peakMetrics.minPinchRatio}x – ${peakMetrics.maxPinchRatio}x`
+        : currentMode === 'ue_adl'
+        ? `Peak Shoulder Flex (L/R): ${peakMetrics.maxLShoulder}°/${peakMetrics.maxRShoulder}° | Elbow Flex (L/R): ${peakMetrics.maxLElbow}°/${peakMetrics.maxRElbow}° | Max Trunk Lean: ${peakMetrics.maxTrunkFlex}°`
+        : currentMode === 'kinematics'
+        ? `Peak CoM Velocity: ${peakMetrics.peakVelocityPxS} px/s | Peak Acceleration: ${peakMetrics.peakAccelPxS2} px/s² | Frames: ${recordedTelemetry.length}`
+        : `Min Knee Angle: ${peakMetrics.minKneeFlex}° | Max CoM Sway: ${peakMetrics.maxComSway}% | STS Cycles: ${peakMetrics.stsCount}`;
+
+      if (currentReportFormat === 'soap') {
         lastGeneratedSoapText = [
           `S: Patient performed "${taskName}" (${CLINICAL_MODES[currentMode].badge}) for ${durationStr}.`,
           `O: ${objectiveLine}. Deviations observed: ${flagSummary}`,
           `A: ${flags.length > 0 ? 'Demonstrates compensatory biomechanics requiring verbal/tactile cueing and ergonomic/task modification.' : 'Maintained functional alignment and controlled movement quality throughout the trial.'}`,
-          `P: Continue targeted OT functional mobility, postural awareness training, and reassess ROM progression next session.`
+          `P: Continue targeted OT/PT functional mobility, postural awareness training, and reassess ROM progression next session.`
         ].join('\n\n');
 
         contentEl.innerHTML = `
           <div><span class="font-bold text-emerald-400">S (Subjective):</span> Patient performed <strong>${taskName}</strong> (${CLINICAL_MODES[currentMode].badge}) for ${durationStr}.</div>
           <div><span class="font-bold text-sky-400">O (Objective):</span> ${objectiveLine}.<br/><span class="text-zinc-400">Flags:</span> ${flagSummary}</div>
           <div><span class="font-bold text-amber-400">A (Assessment):</span> ${flags.length > 0 ? 'Demonstrates compensatory biomechanics requiring verbal/tactile cueing and task modification.' : 'Maintained functional alignment and controlled movement quality throughout the trial.'}</div>
-          <div><span class="font-bold text-purple-400">P (Plan):</span> Continue targeted OT functional mobility, postural awareness training, and reassess ROM progression next session.</div>
+          <div><span class="font-bold text-purple-400">P (Plan):</span> Continue targeted OT/PT functional mobility, postural awareness training, and reassess ROM progression next session.</div>
         `;
-      }, 650);
+      } else if (currentReportFormat === 'biomech') {
+        lastGeneratedSoapText = [
+          `[BIOMECHANICS / COACHING SUMMARY — ${taskName}]`,
+          `Duration: ${durationStr} | Samples: ${recordedTelemetry.length}`,
+          `Peak CoM Velocity: ${peakMetrics.peakVelocityPxS} px/s | Peak Acceleration: ${peakMetrics.peakAccelPxS2} px/s²`,
+          `Joint ROM / Kinematics: ${objectiveLine}`,
+          `Performance Flags: ${flagSummary}`
+        ].join('\n');
+
+        contentEl.innerHTML = `
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="bg-zinc-900 border border-zinc-800 rounded-lg p-2.5"><div class="text-zinc-500 text-[10px] uppercase font-bold">Peak CoM Velocity</div><div class="text-sky-400 font-extrabold text-sm mt-0.5">${peakMetrics.peakVelocityPxS} px/s</div></div>
+            <div class="bg-zinc-900 border border-zinc-800 rounded-lg p-2.5"><div class="text-zinc-500 text-[10px] uppercase font-bold">Peak Acceleration</div><div class="text-emerald-400 font-extrabold text-sm mt-0.5">${peakMetrics.peakAccelPxS2} px/s²</div></div>
+          </div>
+          <div class="mt-2"><span class="font-bold text-sky-400">Kinematic Profile:</span> ${objectiveLine}</div>
+          <div><span class="font-bold text-amber-400">Coaching Cues / Flags:</span> ${flagSummary}</div>
+        `;
+      } else {
+        lastGeneratedSoapText = `QUALITATIVE SOS ANALYSIS (${taskName})\nDuration: ${durationStr}\n\nSpatial Components | Temporal Phases\n- Trunk/Spine (${peakMetrics.maxTrunkFlex}° max flex) | Initiation -> Peak -> Return\n- Extremity Alignment (${objectiveLine}) | Control Phase (${durationStr})\n\nNotes: ${flagSummary}`;
+        contentEl.innerHTML = `
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-zinc-800 text-zinc-400">
+                  <th class="py-1.5 pr-3">Spatial Components</th>
+                  <th class="py-1.5">Temporal Phases</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-zinc-800/60">
+                <tr>
+                  <td class="py-2 pr-3">Trunk/Spine alignment (max ${peakMetrics.maxTrunkFlex}° flexion, ${peakMetrics.maxShoulderTilt}° tilt)</td>
+                  <td class="py-2">Initiation → Mid-range control → Return (${durationStr})</td>
+                </tr>
+                <tr>
+                  <td class="py-2 pr-3">${objectiveLine}</td>
+                  <td class="py-2">Peak velocity: ${peakMetrics.peakVelocityPxS} px/s (${recordedTelemetry.length} frames)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="text-zinc-400 mt-2"><strong class="text-emerald-400">Qualitative Note:</strong> ${flagSummary}</div>
+        `;
+      }
     }
+
+    // Report Format Tabs
+    document.querySelectorAll('.report-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.report-tab').forEach(t => {
+          t.className = 'report-tab px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 hover:text-zinc-200';
+        });
+        tab.className = 'report-tab px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider bg-emerald-600 text-white';
+        currentReportFormat = tab.dataset.report;
+        renderReviewReport();
+      });
+    });
+
+    // Replay Speed & Frame-by-Frame Controls
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rv = document.getElementById('replayVideo');
+        rv.playbackRate = parseFloat(btn.dataset.speed);
+        document.querySelectorAll('.speed-btn').forEach(b => {
+          b.className = 'speed-btn px-2 py-1 rounded-lg text-[10px] font-bold bg-zinc-800 text-zinc-300 hover:bg-zinc-700';
+        });
+        btn.className = 'speed-btn px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 text-white';
+      });
+    });
+
+    document.getElementById('btnPrevFrame').addEventListener('click', () => {
+      const rv = document.getElementById('replayVideo');
+      rv.pause();
+      rv.currentTime = Math.max(0, rv.currentTime - (1 / 30));
+    });
+
+    document.getElementById('btnNextFrame').addEventListener('click', () => {
+      const rv = document.getElementById('replayVideo');
+      rv.pause();
+      rv.currentTime = Math.min(rv.duration || 0, rv.currentTime + (1 / 30));
+    });
+
+    // Export Raw Cartesian Telemetry CSV for Statistical / ISBS Analysis
+    document.getElementById('btnExportCsv').addEventListener('click', () => {
+      if (!recordedTelemetry.length) return;
+      const headers = ['time_ms', 'com_x_px', 'com_y_px', 'com_vel_px_s', 'com_accel_px_s2', 'trunk_flex_deg', 'shoulder_tilt_deg', 'l_shoulder_flex_deg', 'r_shoulder_flex_deg', 'avg_knee_deg'];
+      const rows = recordedTelemetry.map(r => [r.t, r.comX, r.comY, r.comVelPxS, r.comAccelPxS2, r.trunkFlexDeg, r.shoulderTiltDeg, r.lShoulderFlex, r.rShoulderFlex, r.avgKneeAngle].join(','));
+      const csv = [headers.join(','), ...rows].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `otd_kinematics_${Date.now()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    });
 
     document.getElementById('btnCopySoap').addEventListener('click', () => {
       if (!lastGeneratedSoapText) return;
