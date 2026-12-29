@@ -152,6 +152,10 @@
           Flip Cam
         </button>
 
+        <button id="btnBackCamera" disabled class="px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-zinc-900 border border-emerald-500/40 text-emerald-400 hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-all">
+          Back Cam
+        </button>
+
         <button id="btnRecord" disabled class="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-rose-600 hover:bg-rose-500 active:scale-95 text-white disabled:opacity-30 disabled:pointer-events-none transition-all">
           <span id="recDot" class="w-2 h-2 rounded-full bg-white"></span>
           <span id="recLabel">Record Assessment</span>
@@ -707,7 +711,10 @@
 
       setStatus('Requesting camera permission...');
 
+      // Prioritize exact facingMode first so mobile browsers strictly pick the rear/back camera
       const constraintProfiles = [
+        { video: { facingMode: { exact: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { exact: undefined, facingMode: { exact: facingMode } }, audio: false },
         { video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
         { video: { facingMode: facingMode }, audio: false },
         { video: true, audio: false }
@@ -761,6 +768,7 @@
 
         document.getElementById('btnStart').style.display = 'none';
         document.getElementById('btnFlipCamera').disabled = false;
+        document.getElementById('btnBackCamera').disabled = false;
         document.getElementById('btnRecord').disabled = false;
         updateFlipLabel();
         return true;
@@ -1031,6 +1039,12 @@
     document.getElementById('btnFlipCamera').addEventListener('click', async () => {
       facingMode = facingMode === 'environment' ? 'user' : 'environment';
       isMirrored = facingMode === 'user';
+      await initCamera();
+    });
+
+    document.getElementById('btnBackCamera').addEventListener('click', async () => {
+      facingMode = 'environment';
+      isMirrored = false;
       await initCamera();
     });
 
