@@ -10,14 +10,109 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     * { box-sizing: border-box; }
+    :root {
+      color-scheme: dark;
+      --page-gutter: clamp(0.75rem, 3vw, 2.5rem);
+      --section-gap: clamp(0.75rem, 2vw, 1.5rem);
+      --panel-border: rgba(63, 63, 70, 0.8);
+      --panel-background: rgba(24, 24, 27, 0.82);
+    }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       background-color: #09090b;
       color: #f4f4f5;
       overflow-x: hidden;
     }
+    body.app-shell {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      justify-items: center;
+      align-content: start;
+      gap: var(--section-gap);
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: var(--page-gutter);
+    }
+    .group-box {
+      min-width: 0;
+      border: 1px solid var(--panel-border);
+      border-radius: clamp(0.75rem, 1.5vw, 1.25rem);
+      background: var(--panel-background);
+      box-shadow: 0 12px 32px -20px rgba(0, 0, 0, 0.9);
+    }
+    header.app-header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1rem;
+      width: min(100%, 88rem);
+      max-width: 88rem;
+      margin: 0;
+      padding: clamp(0.875rem, 2vw, 1.5rem);
+    }
+    main.app-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "camera"
+        "metrics"
+        "controls"
+        "status"
+        "review";
+      align-content: start;
+      gap: var(--section-gap);
+      width: min(100%, 88rem);
+      max-width: 88rem;
+      margin: 0;
+    }
     .canvas-container {
+      grid-area: camera;
+      width: 100%;
+      min-width: 0;
+      aspect-ratio: var(--camera-aspect-ratio, 4 / 3);
       box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+    #liveClinicalMetrics {
+      grid-area: metrics;
+      align-content: start;
+      min-width: 0;
+      padding: clamp(0.625rem, 1.5vw, 1rem);
+    }
+    #liveClinicalMetrics > div {
+      min-width: 0;
+      border-radius: 0.875rem;
+    }
+    .control-panel {
+      grid-area: controls;
+      min-width: 0;
+      padding: clamp(0.625rem, 1.5vw, 1rem);
+    }
+    .control-subgroup {
+      min-width: 0;
+      border: 1px solid rgba(63, 63, 70, 0.65);
+      border-radius: 0.875rem;
+      background: rgba(9, 9, 11, 0.45);
+      padding: clamp(0.5rem, 1.2vw, 0.75rem);
+    }
+    #quickTaskChips {
+      max-width: 100%;
+      scrollbar-width: thin;
+    }
+    #statusLine {
+      grid-area: status;
+      min-width: 0;
+      margin: 0;
+      padding: 0.875rem 1rem;
+      overflow-wrap: anywhere;
+    }
+    #reviewPanel {
+      grid-area: review;
+      min-width: 0;
+    }
+    footer.footer-panel {
+      width: min(100%, 88rem);
+      max-width: 88rem;
+      margin: 0;
+      padding: 0.75rem 1rem;
     }
     #videoEl {
       position: absolute;
@@ -31,7 +126,28 @@
     #poseCanvas {
       display: block;
       width: 100%;
-      height: auto;
+      height: 100%;
+      object-fit: contain;
+    }
+    @media (min-width: 42rem) {
+      header.app-header {
+        grid-template-columns: minmax(0, 1fr) minmax(16rem, auto);
+        align-items: end;
+      }
+    }
+    @media (min-width: 64rem) {
+      main.app-layout {
+        grid-template-columns: minmax(0, 1.65fr) minmax(18rem, 0.85fr);
+        grid-template-areas:
+          "camera metrics"
+          "camera controls"
+          "camera status"
+          "review review";
+      }
+    }
+    @media (max-width: 28rem) {
+      .control-subgroup { padding: 0.625rem; }
+      #btnStart, #btnFlipCamera, #btnBackCamera, #btnRecord { flex: 1 1 auto; }
     }
     .btn-glow-green {
       box-shadow: 0 0 20px rgba(16, 185, 129, 0.35);
@@ -45,10 +161,10 @@
     }
   </style>
 </head>
-<body class="min-h-screen flex flex-col items-center justify-between px-4 py-5 sm:py-8 selection:bg-emerald-500 selection:text-white">
+<body class="app-shell min-h-screen flex flex-col items-center justify-between px-4 py-5 sm:py-8 selection:bg-emerald-500 selection:text-white">
 
   <!-- Header & Clinical Mode Selector -->
-  <header class="w-full max-w-2xl flex flex-col sm:flex-row items-center justify-between gap-3 mb-4">
+  <header class="app-header group-box w-full max-w-2xl flex flex-col sm:flex-row items-center justify-between gap-3 mb-4">
     <div class="text-center sm:text-left">
       <div class="flex items-center justify-center sm:justify-start gap-2">
         <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
@@ -85,8 +201,8 @@
   </header>
 
   <!-- Main Camera & Skeleton Viewport -->
-  <main class="w-full max-w-2xl flex flex-col items-center">
-    <div class="canvas-container relative w-full rounded-2xl overflow-hidden bg-zinc-950 aspect-[4/3]">
+  <main class="app-layout w-full max-w-2xl flex flex-col items-center">
+    <div class="canvas-container group-box relative w-full rounded-2xl overflow-hidden bg-zinc-950">
       <video id="videoEl" autoplay muted playsinline></video>
       <canvas id="poseCanvas"></canvas>
 
@@ -115,7 +231,7 @@
     </div>
 
     <!-- Live Clinical Telemetry Strip (Adapts to Dropdown Focus) -->
-    <div id="liveClinicalMetrics" class="w-full grid grid-cols-1 gap-2 sm:gap-3 mt-3">
+    <div id="liveClinicalMetrics" class="group-box w-full grid grid-cols-1 gap-2 sm:gap-3 mt-3">
       <div class="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 sm:p-3 text-center">
         <div id="metric3Label" class="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Clinical Status</div>
         <div id="metric3Value" class="text-xs sm:text-sm font-extrabold text-emerald-400 mt-1 truncate">Ready</div>
@@ -123,9 +239,9 @@
     </div>
 
     <!-- Control Toolbar -->
-    <div class="w-full flex flex-col gap-3 mt-3">
+    <div class="control-panel group-box w-full flex flex-col gap-3 mt-3">
       <!-- Optional Task / Patient Notes Input Bar -->
-      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-zinc-900/90 border border-zinc-800 p-2 rounded-2xl">
+      <div class="control-subgroup flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2">
         <div class="flex items-center gap-2 flex-1 px-2">
           <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -143,7 +259,7 @@
       </div>
 
       <!-- Action Buttons -->
-      <div class="flex flex-wrap items-center justify-center gap-2">
+      <div class="control-subgroup flex flex-wrap items-center justify-center gap-2">
         <button id="btnStart" class="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white transition-all btn-glow-green">
           Connect Camera
         </button>
@@ -164,12 +280,12 @@
     </div>
 
     <!-- Status Bar -->
-    <div id="statusLine" class="mt-3 text-xs font-medium text-zinc-400 text-center">
+    <div id="statusLine" class="group-box mt-3 text-xs font-medium text-zinc-400 text-center">
       Awaiting camera access
     </div>
 
     <!-- Post-Recording Clinical Replay & SOAP Note Generator Panel -->
-    <div id="reviewPanel" class="hidden w-full mt-5 bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-2xl">
+    <div id="reviewPanel" class="group-box hidden w-full mt-5 bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-2xl">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div class="flex items-center gap-2">
           <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
@@ -229,7 +345,7 @@
   </main>
 
   <!-- Minimal Footer -->
-  <footer class="mt-6 text-[11px] text-zinc-600 text-center">
+  <footer class="footer-panel group-box mt-6 text-[11px] text-zinc-600 text-center">
     OTD Anatomical Motion Capture • Real-time 24-Vertebrae Spine &amp; 42-Joint Hand Goniometry
   </footer>
 
@@ -337,6 +453,7 @@
 
     const videoEl = document.getElementById('videoEl');
     const canvas = document.getElementById('poseCanvas');
+    const cameraViewport = document.querySelector('.canvas-container');
     const ctx = canvas.getContext('2d');
     const statusLine = document.getElementById('statusLine');
     const flipLabel = document.getElementById('flipLabel');
@@ -751,6 +868,7 @@
           canvas.height = vh;
           handInputCanvas.width = vw;
           handInputCanvas.height = vh;
+          cameraViewport.style.setProperty('--camera-aspect-ratio', `${vw} / ${vh}`);
         };
 
         if (videoEl.readyState >= 1) {
@@ -851,7 +969,6 @@
         const midHip = midPoint(lHip, rHip);
         const midEar = midPoint(lEar, rEar);
 
-        // 24-Vertebrae Interpolated Spine
         const c1 = { x: midShoulder.x, y: midShoulder.y - (midHip.y - midShoulder.y) * 0.12 };
         const c2 = { x: (midShoulder.x + midHip.x) / 2, y: (midShoulder.y + midHip.y) / 2 };
         const spineAngle = Math.atan2(midShoulder.y - midHip.y, midShoulder.x - midHip.x) + Math.PI / 2;
